@@ -1,0 +1,38 @@
+# gitlfs-csi
+
+A Kubernetes CSI driver that mounts a Git LFS repository at a pinned commit into pods as a
+read-only inline ephemeral volume.
+
+It talks to the Git server and the LFS server over HTTP only: Git smart HTTP protocol version 2
+for the commit's tree, and the Git LFS batch API with basic transfer for the objects. It does not
+run `git` or `git-lfs`.
+
+Under development. The driver does not mount volumes yet.
+
+## Build and test
+
+```sh
+make build
+make lint
+go test ./internal/csi ./internal/lfs ./internal/repository
+```
+
+The CRD in `deploy/crd` and the DeepCopy methods are generated from
+`internal/repository/types.go`. After changing that file, run `make generate manifests`.
+
+The tests in `internal/gitproto` talk to a Git server. They fail without these variables:
+
+| Variable | Meaning |
+|---|---|
+| `LFSCSI_TEST_GIT_URL` | Smart HTTP URL of the test repository, ending in `.git` |
+| `LFSCSI_TEST_GIT_USERNAME` | Basic-auth user name |
+| `LFSCSI_TEST_GIT_PASSWORD` | Basic-auth password or access token |
+| `LFSCSI_TEST_COMMIT` | Commit whose tree contains the manifest |
+| `LFSCSI_TEST_MANIFEST` | Path of the manifest in that tree |
+| `LFSCSI_TEST_NON_TIP_COMMITS` | Comma-separated commits that have a parent and that no branch or tag points at |
+
+The manifest is the output of `sha256sum` run in its own directory over every other file there.
+It must list at least one file stored in LFS and one stored in Git. The repository must be
+private and have a `main` branch.
+
+`make test` runs every test.
