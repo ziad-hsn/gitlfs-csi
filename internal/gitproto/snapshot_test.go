@@ -8,18 +8,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/packfile"
-	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/storage/memory"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto/gittest"
 )
 
-// buildPack returns a commit id and a pack holding that commit, its tree and one blob per file.
-// The tree is flat: names have no slashes. window is the encoder's delta window; 0 turns deltas
-// off.
+// buildPack returns a commit id and a pack for a flat tree of regular files. window is the
+// encoder's delta window; 0 turns deltas off.
 func buildPack(t *testing.T, files map[string][]byte, window uint) (string, []byte) {
 	t.Helper()
 	return buildPackWithLinks(t, files, nil, window)
@@ -28,61 +24,15 @@ func buildPack(t *testing.T, files map[string][]byte, window uint) (string, []by
 // buildPackWithLinks is buildPack with symlinks: links maps a name to its target.
 func buildPackWithLinks(t *testing.T, files map[string][]byte, links map[string]string, window uint) (string, []byte) {
 	t.Helper()
-	modes := map[string]filemode.FileMode{}
-	all := map[string][]byte{}
+	var entries []gittest.File
 	for name, data := range files {
-		all[name], modes[name] = data, filemode.Regular
+		entries = append(entries, gittest.File{Path: name, Data: data})
 	}
 	for name, target := range links {
-		all[name], modes[name] = []byte(target), filemode.Symlink
+		entries = append(entries, gittest.File{Path: name, Data: []byte(target), Mode: gittest.Symlink})
 	}
-	files = all
-	store := memory.NewStorage()
-	put := func(encode func(plumbing.EncodedObject) error) plumbing.Hash {
-		obj := store.NewEncodedObject()
-		if err := encode(obj); err != nil {
-			t.Fatal(err)
-		}
-		h, err := store.SetEncodedObject(obj)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return h
-	}
-
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	var hashes []plumbing.Hash
-	tree := &object.Tree{}
-	for _, name := range names {
-		h := put(func(obj plumbing.EncodedObject) error {
-			obj.SetType(plumbing.BlobObject)
-			w, err := obj.Writer()
-			if err != nil {
-				return err
-			}
-			if _, err := w.Write(files[name]); err != nil {
-				return err
-			}
-			return w.Close()
-		})
-		hashes = append(hashes, h)
-		tree.Entries = append(tree.Entries, object.TreeEntry{Name: name, Mode: modes[name], Hash: h})
-	}
-	treeHash := put(tree.Encode)
-	who := object.Signature{Name: "test", Email: "test@example.test", When: time.Unix(0, 0).UTC()}
-	commit := &object.Commit{Author: who, Committer: who, Message: "test\n", TreeHash: treeHash}
-	commitHash := put(commit.Encode)
-	hashes = append(hashes, treeHash, commitHash)
-
-	var pack bytes.Buffer
-	if _, err := packfile.NewEncoder(&pack, store, false).Encode(hashes, window); err != nil {
-		t.Fatal(err)
-	}
-	return commitHash.String(), pack.Bytes()
+	slices.SortFunc(entries, func(a, b gittest.File) int { return strings.Compare(a.Path, b.Path) })
+	return gittest.Pack(t, entries, window)
 }
 
 // deltaEntries counts the delta entries of a pack.
@@ -136,6 +86,36 @@ func TestReadSnapshotOfBuiltPack(t *testing.T) {
 	defer r.Close()
 	if b, err := io.ReadAll(r); err != nil || string(b) != "hello\n" {
 		t.Fatalf("plain.txt content %q, %v", b, err)
+	}
+}
+
+func TestReadSnapshotOfANestedTree(t *testing.T) {
+	commit, pack := gittest.Pack(t, []gittest.File{
+		{Path: "models/a/weights.bin", Data: []byte(validPointer)},
+		{Path: "models/a/config.json", Data: []byte("{}\n")},
+		{Path: "bin/run", Data: []byte("#!/bin/sh\n"), Mode: gittest.Executable},
+		{Path: "latest", Data: []byte("models/a"), Mode: gittest.Symlink},
+	}, 0)
+	snap, err := ReadSnapshot(bytes.NewReader(pack), commit, SnapshotLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range snap.Entries {
+		kind := "file"
+		switch {
+		case e.Kind == KindSymlink:
+			kind = "link to " + e.LinkTarget
+		case e.Pointer != nil:
+			kind = "pointer"
+		case e.Executable:
+			kind = "executable"
+		}
+		got = append(got, e.Path+": "+kind)
+	}
+	want := []string{"bin/run: executable", "latest: link to models/a", "models/a/config.json: file", "models/a/weights.bin: pointer"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got  %q\nwant %q", got, want)
 	}
 }
 
