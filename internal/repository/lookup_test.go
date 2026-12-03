@@ -1,4 +1,4 @@
-package repository
+package repository_test
 
 import (
 	"context"
@@ -6,78 +6,29 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/repository"
+	"github.com/ziad-hsn/gitlfs-csi/internal/repository/repositorytest"
 )
 
-const (
-	// driverNamespace is where the tests keep the credential Secrets.
-	driverNamespace = "driver"
-	// marker ends every password the tests store, so a test can check that no error message
-	// contains one.
-	marker = "hunter2"
-)
-
-var (
-	apiServerOnce sync.Once
-	apiServer     *envtest.Environment
-	apiClient     client.Client
-	errAPIServer  error
-)
+// marker ends every password the tests store, so a test can check that no error message
+// contains one.
+const marker = "hunter2"
 
 // TestMain stops the API server that the tests below start on first use.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if apiServer != nil {
-		if err := apiServer.Stop(); err != nil {
-			fmt.Fprintln(os.Stderr, "stopping the API server:", err)
-			code = 1
-		}
+	if err := repositorytest.Stop(); err != nil {
+		fmt.Fprintln(os.Stderr, "stopping the API server:", err)
+		code = 1
 	}
 	os.Exit(code)
-}
-
-// testClient returns a client for a real API server with the LFSRepository CRD installed. The
-// server is started once per test run from the binaries in KUBEBUILDER_ASSETS; a missing
-// variable is a failure, not a skip.
-func testClient(t *testing.T) client.Client {
-	t.Helper()
-	apiServerOnce.Do(func() {
-		if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-			errAPIServer = errors.New("environment variable KUBEBUILDER_ASSETS is required (tests use a real API server; see the README)")
-			return
-		}
-		env := &envtest.Environment{CRDDirectoryPaths: []string{"../../deploy/crd"}, ErrorIfCRDPathMissing: true}
-		config, err := env.Start()
-		if err != nil {
-			errAPIServer = err
-			return
-		}
-		apiServer = env
-		scheme := runtime.NewScheme()
-		if err := errors.Join(clientgoscheme.AddToScheme(scheme), AddToScheme(scheme)); err != nil {
-			errAPIServer = err
-			return
-		}
-		if apiClient, err = client.New(config, client.Options{Scheme: scheme}); err != nil {
-			errAPIServer = err
-			return
-		}
-		errAPIServer = apiClient.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: driverNamespace}})
-	})
-	if errAPIServer != nil {
-		t.Fatal(errAPIServer)
-	}
-	return apiClient
 }
 
 func testCtx(t *testing.T) context.Context {
@@ -87,60 +38,46 @@ func testCtx(t *testing.T) context.Context {
 	return ctx
 }
 
-// create stores an object and removes it when the test ends.
-func create(t *testing.T, c client.Client, obj client.Object) {
-	t.Helper()
-	if err := c.Create(testCtx(t), obj); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := c.Delete(context.Background(), obj); err != nil {
-			t.Error(err)
-		}
-	})
-}
-
-func repository(name string, spec Spec) *LFSRepository {
-	return &LFSRepository{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
+func object(name string, spec repository.Spec) *repository.LFSRepository {
+	return &repository.LFSRepository{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 }
 
 func secret(name string, secretType corev1.SecretType, data map[string]string) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: driverNamespace, Name: name}, Type: secretType, StringData: data}
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: repositorytest.Namespace, Name: name}, Type: secretType, StringData: data}
 }
 
 func TestReaderGet(t *testing.T) {
-	c := testClient(t)
-	reader := NewReader(c, driverNamespace)
+	reader := repository.NewReader(repositorytest.Client(t), repositorytest.Namespace)
 	basic := corev1.SecretTypeBasicAuth
-	create(t, c, secret("git-creds", basic, map[string]string{"username": "git-user", "password": "git-" + marker}))
-	create(t, c, secret("lfs-creds", basic, map[string]string{"username": "lfs-user", "password": "lfs-" + marker}))
-	create(t, c, secret("opaque", corev1.SecretTypeOpaque, map[string]string{"username": "u", "password": "opaque-" + marker}))
-	create(t, c, secret("no-username", basic, map[string]string{"password": "nameless-" + marker}))
-	create(t, c, secret("empty-password", basic, map[string]string{"username": "u", "password": ""}))
+	repositorytest.Create(t, secret("git-creds", basic, map[string]string{"username": "git-user", "password": "git-" + marker}))
+	repositorytest.Create(t, secret("lfs-creds", basic, map[string]string{"username": "lfs-user", "password": "lfs-" + marker}))
+	repositorytest.Create(t, secret("opaque", corev1.SecretTypeOpaque, map[string]string{"username": "u", "password": "opaque-" + marker}))
+	repositorytest.Create(t, secret("no-username", basic, map[string]string{"password": "nameless-" + marker}))
+	repositorytest.Create(t, secret("empty-password", basic, map[string]string{"username": "u", "password": ""}))
 	// A Secret of the same name in another namespace is not the driver's.
-	create(t, c, &corev1.Secret{
+	repositorytest.Create(t, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "elsewhere"}, Type: basic,
 		StringData: map[string]string{"username": "u", "password": "elsewhere-" + marker},
 	})
 
-	git := func(secretName string) Git {
-		g := Git{URL: "https://git.example.test/team/models.git"}
+	git := func(secretName string) repository.Git {
+		g := repository.Git{URL: "https://git.example.test/team/models.git"}
 		if secretName != "" {
-			g.CredentialsSecretRef = &SecretRef{Name: secretName}
+			g.CredentialsSecretRef = &repository.SecretRef{Name: secretName}
 		}
 		return g
 	}
-	create(t, c, repository("anonymous", Spec{Git: git(""), AllowedNamespaces: []string{"ml"}}))
-	create(t, c, repository("both", Spec{
+	repositorytest.Create(t, object("anonymous", repository.Spec{Git: git(""), AllowedNamespaces: []string{"ml"}}))
+	repositorytest.Create(t, object("both", repository.Spec{
 		Git:               git("git-creds"),
-		LFS:               &LFS{URL: "https://lfs.example.test/models", CredentialsSecretRef: &SecretRef{Name: "lfs-creds"}},
+		LFS:               &repository.LFS{URL: "https://lfs.example.test/models", CredentialsSecretRef: &repository.SecretRef{Name: "lfs-creds"}},
 		AllowedNamespaces: []string{"ml", "batch"},
 	}))
-	create(t, c, repository("lfs-credentials-only", Spec{Git: git(""), LFS: &LFS{CredentialsSecretRef: &SecretRef{Name: "lfs-creds"}}, AllowedNamespaces: []string{"ml"}}))
+	repositorytest.Create(t, object("lfs-credentials-only", repository.Spec{Git: git(""), LFS: &repository.LFS{CredentialsSecretRef: &repository.SecretRef{Name: "lfs-creds"}}, AllowedNamespaces: []string{"ml"}}))
 	for _, name := range []string{"absent", "opaque", "no-username", "empty-password", "elsewhere"} {
-		create(t, c, repository("secret-"+name, Spec{Git: git(name), AllowedNamespaces: []string{"ml"}}))
+		repositorytest.Create(t, object("secret-"+name, repository.Spec{Git: git(name), AllowedNamespaces: []string{"ml"}}))
 	}
-	create(t, c, repository("lfs-secret-absent", Spec{Git: git("git-creds"), LFS: &LFS{CredentialsSecretRef: &SecretRef{Name: "absent"}}, AllowedNamespaces: []string{"ml"}}))
+	repositorytest.Create(t, object("lfs-secret-absent", repository.Spec{Git: git("git-creds"), LFS: &repository.LFS{CredentialsSecretRef: &repository.SecretRef{Name: "absent"}}, AllowedNamespaces: []string{"ml"}}))
 
 	t.Run("anonymous", func(t *testing.T) {
 		got, err := reader.Get(testCtx(t), "anonymous")
@@ -171,7 +108,7 @@ func TestReaderGet(t *testing.T) {
 	})
 	t.Run("repository does not exist", func(t *testing.T) {
 		_, err := reader.Get(testCtx(t), "no-such-repository")
-		if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "no-such-repository") {
+		if !errors.Is(err, repository.ErrNotFound) || !strings.Contains(err.Error(), "no-such-repository") {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -187,7 +124,7 @@ func TestReaderGet(t *testing.T) {
 	for name, want := range misconfigured {
 		t.Run(name, func(t *testing.T) {
 			_, err := reader.Get(testCtx(t), name)
-			if !errors.Is(err, ErrMisconfigured) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), name) {
+			if !errors.Is(err, repository.ErrMisconfigured) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), name) {
 				t.Fatalf("got %v", err)
 			}
 			if strings.Contains(err.Error(), marker) {
@@ -199,44 +136,44 @@ func TestReaderGet(t *testing.T) {
 
 // The API server refuses an LFSRepository that breaks a rule of the CRD.
 func TestCRDRejectsInvalidObjects(t *testing.T) {
-	c := testClient(t)
-	valid := func() Spec {
-		return Spec{
-			Git:               Git{URL: "https://git.example.test/team/models.git", CredentialsSecretRef: &SecretRef{Name: "git-creds"}},
-			LFS:               &LFS{URL: "https://lfs.example.test/models", CredentialsSecretRef: &SecretRef{Name: "lfs-creds"}},
+	c := repositorytest.Client(t)
+	valid := func() repository.Spec {
+		return repository.Spec{
+			Git:               repository.Git{URL: "https://git.example.test/team/models.git", CredentialsSecretRef: &repository.SecretRef{Name: "git-creds"}},
+			LFS:               &repository.LFS{URL: "https://lfs.example.test/models", CredentialsSecretRef: &repository.SecretRef{Name: "lfs-creds"}},
 			AllowedNamespaces: []string{"ml"},
 		}
 	}
-	create(t, c, repository("valid", valid()))
+	repositorytest.Create(t, object("valid", valid()))
 
 	tests := []struct {
 		name   string
-		mutate func(*Spec)
+		mutate func(*repository.Spec)
 		want   string
 	}{
-		{"git url missing", func(s *Spec) { s.Git.URL = "" }, "url scheme must be http or https"},
-		{"git url over ssh", func(s *Spec) { s.Git.URL = "ssh://git@git.example.test/team/models.git" }, "url scheme must be http or https"},
-		{"git url with userinfo", func(s *Spec) { s.Git.URL = "https://user:hunter2@git.example.test/team/models.git" }, "must not contain userinfo"},
-		{"git url without host", func(s *Spec) { s.Git.URL = "https:///models.git" }, "url must have a host"},
-		{"git url with query", func(s *Spec) { s.Git.URL = "https://git.example.test/team/models.git?x=1" }, "must not contain a query or fragment"},
-		{"git url with fragment", func(s *Spec) { s.Git.URL = "https://git.example.test/team/models.git#main" }, "must not contain a query or fragment"},
-		{"git url too long", func(s *Spec) { s.Git.URL = "https://git.example.test/" + strings.Repeat("a", 2048) }, "spec.git.url"},
-		{"lfs url over ftp", func(s *Spec) { s.LFS.URL = "ftp://lfs.example.test/models" }, "url scheme must be http or https"},
-		{"lfs url with query", func(s *Spec) { s.LFS.URL = "https://lfs.example.test/models?x=1" }, "must not contain a query or fragment"},
-		{"secret name empty", func(s *Spec) { s.Git.CredentialsSecretRef.Name = "" }, "spec.git.credentialsSecretRef.name"},
-		{"secret name upper case", func(s *Spec) { s.LFS.CredentialsSecretRef.Name = "Creds" }, "spec.lfs.credentialsSecretRef.name"},
-		{"secret name with an empty label", func(s *Spec) { s.Git.CredentialsSecretRef.Name = "a..b" }, "spec.git.credentialsSecretRef.name"},
-		{"no namespaces", func(s *Spec) { s.AllowedNamespaces = []string{} }, "spec.allowedNamespaces"},
-		{"namespace wildcard", func(s *Spec) { s.AllowedNamespaces = []string{"*"} }, "spec.allowedNamespaces"},
-		{"namespace upper case", func(s *Spec) { s.AllowedNamespaces = []string{"ML"} }, "spec.allowedNamespaces"},
-		{"namespace listed twice", func(s *Spec) { s.AllowedNamespaces = []string{"ml", "ml"} }, "spec.allowedNamespaces"},
-		{"namespace too long", func(s *Spec) { s.AllowedNamespaces = []string{strings.Repeat("a", 64)} }, "spec.allowedNamespaces"},
+		{"git url missing", func(s *repository.Spec) { s.Git.URL = "" }, "url scheme must be http or https"},
+		{"git url over ssh", func(s *repository.Spec) { s.Git.URL = "ssh://git@git.example.test/team/models.git" }, "url scheme must be http or https"},
+		{"git url with userinfo", func(s *repository.Spec) { s.Git.URL = "https://user:hunter2@git.example.test/team/models.git" }, "must not contain userinfo"},
+		{"git url without host", func(s *repository.Spec) { s.Git.URL = "https:///models.git" }, "url must have a host"},
+		{"git url with query", func(s *repository.Spec) { s.Git.URL = "https://git.example.test/team/models.git?x=1" }, "must not contain a query or fragment"},
+		{"git url with fragment", func(s *repository.Spec) { s.Git.URL = "https://git.example.test/team/models.git#main" }, "must not contain a query or fragment"},
+		{"git url too long", func(s *repository.Spec) { s.Git.URL = "https://git.example.test/" + strings.Repeat("a", 2048) }, "spec.git.url"},
+		{"lfs url over ftp", func(s *repository.Spec) { s.LFS.URL = "ftp://lfs.example.test/models" }, "url scheme must be http or https"},
+		{"lfs url with query", func(s *repository.Spec) { s.LFS.URL = "https://lfs.example.test/models?x=1" }, "must not contain a query or fragment"},
+		{"secret name empty", func(s *repository.Spec) { s.Git.CredentialsSecretRef.Name = "" }, "spec.git.credentialsSecretRef.name"},
+		{"secret name upper case", func(s *repository.Spec) { s.LFS.CredentialsSecretRef.Name = "Creds" }, "spec.lfs.credentialsSecretRef.name"},
+		{"secret name with an empty label", func(s *repository.Spec) { s.Git.CredentialsSecretRef.Name = "a..b" }, "spec.git.credentialsSecretRef.name"},
+		{"no namespaces", func(s *repository.Spec) { s.AllowedNamespaces = []string{} }, "spec.allowedNamespaces"},
+		{"namespace wildcard", func(s *repository.Spec) { s.AllowedNamespaces = []string{"*"} }, "spec.allowedNamespaces"},
+		{"namespace upper case", func(s *repository.Spec) { s.AllowedNamespaces = []string{"ML"} }, "spec.allowedNamespaces"},
+		{"namespace listed twice", func(s *repository.Spec) { s.AllowedNamespaces = []string{"ml", "ml"} }, "spec.allowedNamespaces"},
+		{"namespace too long", func(s *repository.Spec) { s.AllowedNamespaces = []string{strings.Repeat("a", 64)} }, "spec.allowedNamespaces"},
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := valid()
 			tt.mutate(&spec)
-			obj := repository(fmt.Sprintf("invalid-%d", i), spec)
+			obj := object(fmt.Sprintf("invalid-%d", i), spec)
 			err := c.Create(testCtx(t), obj)
 			if err == nil {
 				if err := c.Delete(testCtx(t), obj); err != nil {
