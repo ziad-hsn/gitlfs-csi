@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +20,13 @@ import (
 	csipb "github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
+	typedeventsv1 "k8s.io/client-go/kubernetes/typed/events/v1"
+	"k8s.io/client-go/tools/events"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
@@ -34,6 +41,9 @@ import (
 func TestMain(m *testing.M) {
 	mounttest.Enter()
 	code := m.Run()
+	if stopEvents != nil {
+		stopEvents()
+	}
 	if err := errors.Join(repositorytest.Stop(), removeFetchedStore()); err != nil {
 		fmt.Fprintln(os.Stderr, "cleaning up after the tests:", err)
 		code = 1
@@ -168,6 +178,102 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+var (
+	eventsOnce   sync.Once
+	recorder     events.EventRecorder
+	eventsClient typedeventsv1.EventsV1Interface
+	stopEvents   func()
+	errEvents    error
+)
+
+// testEvents returns a recorder that writes events to the API server of the tests, as the
+// driver's recorder writes them to the cluster's. The namespaces the tests put pods in exist.
+func testEvents(t *testing.T) events.EventRecorder {
+	t.Helper()
+	config := repositorytest.Config(t)
+	eventsOnce.Do(func() {
+		clientset, err := kubernetes.NewForConfig(config)
+		if err != nil {
+			errEvents = err
+			return
+		}
+		eventsClient = clientset.EventsV1()
+		broadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: eventsClient})
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := broadcaster.StartRecordingToSinkWithContext(ctx); err != nil {
+			cancel()
+			errEvents = err
+			return
+		}
+		stopEvents = func() {
+			cancel()
+			broadcaster.Shutdown()
+		}
+		recorder = broadcaster.NewRecorder(scheme.Scheme, "gitlfs-csi")
+	})
+	if errEvents != nil {
+		t.Fatal(errEvents)
+	}
+	for _, namespace := range []string{"ml", "batch", "other"} {
+		repositorytest.EnsureNamespace(t, namespace)
+	}
+	return recorder
+}
+
+// podEvents returns the events on a pod, oldest first.
+func podEvents(t *testing.T, namespace, pod string) []eventsv1.Event {
+	t.Helper()
+	testEvents(t)
+	list, err := eventsClient.Events(namespace).List(testCtx(t), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []eventsv1.Event
+	for _, e := range list.Items {
+		if e.Regarding.Kind == "Pod" && e.Regarding.Name == pod {
+			found = append(found, e)
+		}
+	}
+	slices.SortFunc(found, func(a, b eventsv1.Event) int { return a.EventTime.Compare(b.EventTime.Time) })
+	return found
+}
+
+// waitForEvents waits until a pod has events with exactly the given reasons, in that order,
+// and returns them. Events reach the API server some time after they are recorded.
+func waitForEvents(t *testing.T, namespace, pod string, reasons ...string) []eventsv1.Event {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		found := podEvents(t, namespace, pod)
+		var got []string
+		for _, e := range found {
+			got = append(got, e.Reason)
+		}
+		if slices.Equal(got, reasons) {
+			return found
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("events on pod %s/%s: %v, want %v", namespace, pod, got, reasons)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// forPod makes a publish request come from the pod with the given name instead of the one
+// publishRequest names, so that a test finds its own events.
+func forPod(req *csipb.NodePublishVolumeRequest, name string) *csipb.NodePublishVolumeRequest {
+	req.VolumeContext[ctxPodName] = name
+	req.VolumeContext[ctxPodUID] = fmt.Sprintf("%08x-0000-4000-8000-000000000000", objects.Add(1))
+	return req
+}
+
+// noEvents is the recorder of a test in which nothing may be recorded.
+type noEvents struct{ t *testing.T }
+
+func (e noEvents) Eventf(_, _ runtime.Object, _, reason, _, note string, args ...any) {
+	e.t.Errorf("unexpected event %s: %s", reason, fmt.Sprintf(note, args...))
+}
+
 // testLog writes log records to the test's own log, which shows them when the test fails.
 type testLog struct{ t testing.TB }
 
@@ -192,6 +298,7 @@ func startNodeLogging(t *testing.T, s *store.Store, wait time.Duration, w io.Wri
 		Repositories: repository.NewReader(repositorytest.Client(t), repositorytest.Namespace),
 		PublishWait:  wait,
 		Log:          slog.New(slog.NewTextHandler(w, nil)),
+		Events:       testEvents(t),
 	})
 	if err != nil {
 		t.Fatal(err)

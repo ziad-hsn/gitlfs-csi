@@ -14,6 +14,9 @@ import (
 	csipb "github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/repository"
@@ -42,6 +45,9 @@ type NodeOptions struct {
 	PublishWait time.Duration
 	// Log receives the calls that fail, with the whole error.
 	Log *slog.Logger
+	// Events records on a pod that a commit is being fetched for it, has been fetched, or could
+	// not be fetched.
+	Events events.EventRecorder
 }
 
 // Node is the CSI Node service. The calls it does not define answer UNIMPLEMENTED: the driver
@@ -53,10 +59,13 @@ type Node struct {
 	repositories *repository.Reader
 	publishWait  time.Duration
 	log          *slog.Logger
+	events       events.EventRecorder
 
 	mu sync.Mutex
 	// busy holds the volumes a call is working on.
 	busy map[string]struct{}
+	// waiting holds the volumes whose pod was told that its commit is being fetched, and when.
+	waiting map[string]time.Time
 }
 
 // NewNode returns the Node service.
@@ -72,6 +81,8 @@ func NewNode(o NodeOptions) (*Node, error) {
 		return nil, fmt.Errorf("publish wait must be positive, got %s", o.PublishWait)
 	case o.Log == nil:
 		return nil, errors.New("the node service needs a logger")
+	case o.Events == nil:
+		return nil, errors.New("the node service needs an event recorder")
 	}
 	return &Node{
 		nodeID:       o.NodeID,
@@ -79,7 +90,9 @@ func NewNode(o NodeOptions) (*Node, error) {
 		repositories: o.Repositories,
 		publishWait:  o.PublishWait,
 		log:          o.Log,
+		events:       o.Events,
 		busy:         map[string]struct{}{},
+		waiting:      map[string]time.Time{},
 	}, nil
 }
 
@@ -158,7 +171,11 @@ func (n *Node) publish(ctx context.Context, volumeID, target string, attrs Volum
 	if err := n.store.AddReference(volumeID, tree); err != nil {
 		return err
 	}
-	if err := n.mountTree(ctx, source, attrs.Revision, target); err != nil {
+	path, err := n.waitForTree(ctx, volumeID, source, tree, attrs)
+	if err == nil {
+		err = mountAt(path, target)
+	}
+	if err != nil {
 		if code, _ := describe(err); !volumeStays(code) {
 			// The kubelet will not call NodeUnpublishVolume for this volume.
 			n.forget(volumeID)
@@ -166,6 +183,72 @@ func (n *Node) publish(ctx context.Context, volumeID, target string, attrs Volum
 		return err
 	}
 	return nil
+}
+
+// waitForTree returns the directory of a volume's tree once the tree is in the store. A pod
+// that has to wait for a fetch gets an event when the wait begins and one when it ends.
+func (n *Node) waitForTree(ctx context.Context, volumeID string, source store.Repository, tree store.Tree, attrs VolumeAttributes) (string, error) {
+	path, err := n.store.TreePath(tree)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && n.startWaiting(volumeID) {
+		n.event(attrs, corev1.EventTypeNormal, "Fetching", "Fetching commit %s of LFSRepository %q", attrs.Revision, attrs.Repository)
+	}
+
+	wait := n.publishWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)-replyMargin)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	path, err = n.store.Ensure(waitCtx, source, tree.Commit)
+	code, message := codes.OK, ""
+	if err != nil {
+		code, message = describe(err)
+	}
+	if volumeStays(code) {
+		// The fetch goes on, and the kubelet calls again.
+		return "", err
+	}
+	if since, waited := n.stopWaiting(volumeID); waited {
+		if err != nil {
+			n.event(attrs, corev1.EventTypeWarning, "FetchFailed", "Fetching commit %s of LFSRepository %q failed: %s", attrs.Revision, attrs.Repository, message)
+		} else {
+			n.event(attrs, corev1.EventTypeNormal, "Fetched", "Fetched commit %s of LFSRepository %q in %s", attrs.Revision, attrs.Repository, time.Since(since).Round(time.Second))
+		}
+	}
+	return path, err
+}
+
+// event records an event on the pod of a volume. The kubelet names the pod only when the
+// CSIDriver object asks for it; without the name there is nothing to attach an event to.
+func (n *Node) event(attrs VolumeAttributes, eventType, reason, format string, args ...any) {
+	if attrs.PodName == "" || attrs.PodUID == "" {
+		return
+	}
+	pod := &corev1.ObjectReference{APIVersion: "v1", Kind: "Pod", Namespace: attrs.PodNamespace, Name: attrs.PodName, UID: types.UID(attrs.PodUID)}
+	n.events.Eventf(pod, nil, eventType, reason, "Fetch", format, args...)
+}
+
+// startWaiting notes that a volume waits for a fetch. It is false if that was noted before.
+func (n *Node) startWaiting(volumeID string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, waiting := n.waiting[volumeID]; waiting {
+		return false
+	}
+	n.waiting[volumeID] = time.Now()
+	return true
+}
+
+// stopWaiting ends the wait of a volume and returns when it began, if the volume was waiting.
+func (n *Node) stopWaiting(volumeID string) (since time.Time, waited bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	since, waited = n.waiting[volumeID]
+	delete(n.waiting, volumeID)
+	return since, waited
 }
 
 // checkVolume checks the two fields that name a volume in a publish and in an unpublish call.
@@ -197,19 +280,9 @@ func checkCapability(c *csipb.VolumeCapability) error {
 	return nil
 }
 
-// mountTree waits for the tree of commit and mounts it at target.
-func (n *Node) mountTree(ctx context.Context, source store.Repository, commit, target string) error {
-	wait := n.publishWait
-	if deadline, ok := ctx.Deadline(); ok {
-		wait = min(wait, time.Until(deadline)-replyMargin)
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	path, err := n.store.Ensure(waitCtx, source, commit)
-	if err != nil {
-		return err
-	}
-	// The kubelet makes the parent directory and leaves the target to the driver.
+// mountAt mounts the tree in path at target, which it creates. The kubelet makes the parent
+// directory and leaves the target to the driver.
+func mountAt(path, target string) error {
 	if err := os.Mkdir(target, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}

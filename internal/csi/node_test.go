@@ -19,7 +19,7 @@ func TestNewNode(t *testing.T) {
 	// The constructor only keeps the reader.
 	reader := repository.NewReader(nil, "driver")
 	valid := func() NodeOptions {
-		return NodeOptions{NodeID: "node-1", Store: s, Repositories: reader, PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler)}
+		return NodeOptions{NodeID: "node-1", Store: s, Repositories: reader, PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler), Events: noEvents{t}}
 	}
 	for _, id := range []string{"node-1", "n", strings.Repeat("n", 256)} {
 		o := valid()
@@ -29,13 +29,14 @@ func TestNewNode(t *testing.T) {
 		}
 	}
 	for name, mutate := range map[string]func(*NodeOptions){
-		"empty node id":    func(o *NodeOptions) { o.NodeID = "" },
-		"node id too long": func(o *NodeOptions) { o.NodeID = strings.Repeat("n", 257) },
-		"no store":         func(o *NodeOptions) { o.Store = nil },
-		"no reader":        func(o *NodeOptions) { o.Repositories = nil },
-		"no publish wait":  func(o *NodeOptions) { o.PublishWait = 0 },
-		"negative wait":    func(o *NodeOptions) { o.PublishWait = -time.Second },
-		"no logger":        func(o *NodeOptions) { o.Log = nil },
+		"empty node id":     func(o *NodeOptions) { o.NodeID = "" },
+		"node id too long":  func(o *NodeOptions) { o.NodeID = strings.Repeat("n", 257) },
+		"no store":          func(o *NodeOptions) { o.Store = nil },
+		"no reader":         func(o *NodeOptions) { o.Repositories = nil },
+		"no publish wait":   func(o *NodeOptions) { o.PublishWait = 0 },
+		"negative wait":     func(o *NodeOptions) { o.PublishWait = -time.Second },
+		"no logger":         func(o *NodeOptions) { o.Log = nil },
+		"no event recorder": func(o *NodeOptions) { o.Events = nil },
 	} {
 		o := valid()
 		mutate(&o)
@@ -47,7 +48,7 @@ func TestNewNode(t *testing.T) {
 
 func TestNodeInformation(t *testing.T) {
 	s, _ := openStore(t)
-	node, err := NewNode(NodeOptions{NodeID: "node-1", Store: s, Repositories: repository.NewReader(nil, "driver"), PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler)})
+	node, err := NewNode(NodeOptions{NodeID: "node-1", Store: s, Repositories: repository.NewReader(nil, "driver"), PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler), Events: noEvents{t}})
 	if err != nil {
 		t.Fatal(err)
 	}

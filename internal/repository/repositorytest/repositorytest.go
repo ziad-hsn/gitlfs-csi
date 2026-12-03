@@ -11,9 +11,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -26,6 +28,7 @@ const Namespace = "driver"
 var (
 	once      sync.Once
 	server    *envtest.Environment
+	apiConfig *rest.Config
 	apiClient client.Client
 	errStart  error
 )
@@ -43,6 +46,26 @@ func Client(t testing.TB) client.Client {
 	return apiClient
 }
 
+// Config returns how to reach the API server that Client uses, for a test that needs a client
+// of another kind.
+func Config(t testing.TB) *rest.Config {
+	t.Helper()
+	Client(t)
+	return rest.CopyConfig(apiConfig)
+}
+
+// EnsureNamespace creates a namespace unless it exists. It stays for the rest of the test run:
+// without a controller manager the API server cannot finish deleting one.
+func EnsureNamespace(t testing.TB, name string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	err := Client(t).Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+}
+
 func start() error {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		return errors.New("environment variable KUBEBUILDER_ASSETS is required (tests use a real API server; see the README)")
@@ -56,7 +79,7 @@ func start() error {
 	if err != nil {
 		return err
 	}
-	server = env
+	server, apiConfig = env, config
 	scheme := runtime.NewScheme()
 	if err := errors.Join(clientgoscheme.AddToScheme(scheme), repository.AddToScheme(scheme)); err != nil {
 		return err

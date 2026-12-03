@@ -37,6 +37,8 @@ func (n *Node) NodeUnpublishVolume(_ context.Context, req *csipb.NodeUnpublishVo
 		n.log.Warn("unpublishing a volume failed", "volume", volumeID, "code", code.String(), "error", err)
 		return nil, status.Error(code, err.Error())
 	}
+	// A volume that is unpublished while its commit is still being fetched waits no longer.
+	n.stopWaiting(volumeID)
 	n.collect()
 	return &csipb.NodeUnpublishVolumeResponse{}, nil
 }

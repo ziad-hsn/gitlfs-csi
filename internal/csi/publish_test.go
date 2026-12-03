@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
@@ -109,7 +110,7 @@ func TestNodePublishVolumeWhileFetching(t *testing.T) {
 	impatient, _ := startNode(t, s, time.Nanosecond)
 	patient, _ := startNode(t, s, time.Minute)
 	target := targetPath(t)
-	req := publishRequest("volume-1", target, testRepository(t, "ml"), smallCommit(t), "ml")
+	req := forPod(publishRequest("volume-1", target, testRepository(t, "ml"), smallCommit(t), "ml"), "waiting-pod")
 	check := func(when string, mounted int) {
 		t.Helper()
 		if got := mounttest.Count(t, target); got != mounted || !referenced(t, root, "volume-1") {
@@ -140,6 +141,16 @@ func TestNodePublishVolumeWhileFetching(t *testing.T) {
 	check("after the fetch", 1)
 	if entries := listing(t, target); len(entries) == 0 {
 		t.Fatal("the volume is empty")
+	}
+
+	// The pod was told once that its commit is being fetched, however often the kubelet called,
+	// and once that it has been fetched.
+	found := waitForEvents(t, "ml", "waiting-pod", "Fetching", "Fetched")
+	for _, e := range found {
+		if e.Type != corev1.EventTypeNormal || e.Action != "Fetch" || e.ReportingController != "gitlfs-csi" ||
+			string(e.Regarding.UID) != req.VolumeContext[ctxPodUID] || !strings.Contains(e.Note, smallCommit(t)) {
+			t.Fatalf("event %s: %+v", e.Reason, e)
+		}
 	}
 
 	// The volume was the only one that used the tree, so unpublishing it empties the store.
@@ -323,5 +334,41 @@ func TestNodePublishVolumeServerErrors(t *testing.T) {
 			}
 			gone(t, root, volumeID, target)
 		})
+	}
+}
+
+// A pod whose commit is in the store gets no event. A pod whose commit cannot be fetched is told
+// that the fetch began and why it failed, in the words of the gRPC message.
+func TestNodePublishVolumeEvents(t *testing.T) {
+	s, _ := fetchedStore(t)
+	node, _ := startNode(t, s, time.Minute)
+	repo := testRepository(t, "ml")
+
+	served := forPod(publishRequest("events-served", targetPath(t), repo, smallCommit(t), "ml"), "served-pod")
+	if _, err := node.NodePublishVolume(testCtx(t), served); err != nil {
+		t.Fatal(err)
+	}
+	failing := forPod(publishRequest("events-failing", targetPath(t), repo, strings.Repeat("ef", 20), "ml"), "failing-pod")
+	_, err := node.NodePublishVolume(testCtx(t), failing)
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("want NOT_FOUND for a commit the server does not have, got %v", err)
+	}
+
+	found := waitForEvents(t, "ml", "failing-pod", "Fetching", "FetchFailed")
+	failed := found[1]
+	if failed.Type != corev1.EventTypeWarning || !strings.Contains(failed.Note, "the Git server does not have the commit") || strings.Contains(failed.Note, "://") {
+		t.Fatalf("FetchFailed event: %s %q", failed.Type, failed.Note)
+	}
+	// The events of the failing pod have arrived, so one for the other pod would have too.
+	if found := podEvents(t, "ml", "served-pod"); len(found) != 0 {
+		t.Fatalf("a pod whose commit was in the store got events: %+v", found)
+	}
+
+	// The next call for the same volume tells the pod again: the wait ended with the failure.
+	if _, err := node.NodePublishVolume(testCtx(t), failing); status.Code(err) != codes.NotFound {
+		t.Fatalf("second call: %v", err)
+	}
+	if n := len(podEvents(t, "ml", "failing-pod")); n < 2 {
+		t.Fatalf("%d events on the failing pod", n)
 	}
 }
