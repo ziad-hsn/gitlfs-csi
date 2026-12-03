@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 // dirs returns a source directory that holds one file and one program, and an empty target.
 func dirs(t *testing.T) (source, target string) {
 	t.Helper()
+	mounttest.Require(t)
 	root := t.TempDir()
 	source, target = filepath.Join(root, "source"), filepath.Join(root, "target")
 	for _, dir := range []string{source, target} {

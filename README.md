@@ -62,5 +62,5 @@ names. `make test` downloads both with `setup-envtest` and sets the variable.
 The tests make real mounts in a mount namespace of their own, so nothing they mount reaches the
 rest of the system. Root gets that namespace directly. Any other user gets it through a user
 namespace, which works where the kernel lets unprivileged user namespaces mount. Ubuntu 24.04 and
-later restrict that through AppArmor (`kernel.apparmor_restrict_unprivileged_userns`); run the
-tests as root there.
+later restrict that through AppArmor (`kernel.apparmor_restrict_unprivileged_userns`); there the
+tests that mount fail unless they run as root, and the other tests of the two packages still run.
