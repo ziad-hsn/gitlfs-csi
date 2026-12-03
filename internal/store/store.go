@@ -15,6 +15,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -22,8 +23,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"syscall"
 
+	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto"
 	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
 )
 
@@ -46,6 +49,24 @@ var (
 // Store is a store directory. It is safe for concurrent use.
 type Store struct {
 	root string
+
+	// Fetch jobs run under ctx, not under the context of the call that started them, and Close
+	// ends them.
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu sync.Mutex
+	// jobs holds the fetches that are running and those that failed and have not been reported
+	// to a caller yet.
+	jobs map[Tree]*job
+	// downloads holds one lock per object that is being downloaded.
+	downloads map[string]*objectLock
+
+	// Settings of the clients a fetch creates.
+	gitOptions []gitproto.Option
+	lfsOptions []lfs.Option
+	limits     gitproto.SnapshotLimits
 }
 
 // Open prepares the store in root, an absolute path, and creates the directories it lacks. The
@@ -78,11 +99,19 @@ func Open(root string) (*Store, error) {
 			return nil, fmt.Errorf("store: %s is on another filesystem than %s; hard links need one", path, root)
 		}
 	}
-	s := &Store{root: root}
+	s := &Store{root: root, jobs: map[Tree]*job{}, downloads: map[string]*objectLock{}}
 	if err := s.CheckWritable(); err != nil {
 		return nil, err
 	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s, nil
+}
+
+// Close stops the running fetches and waits for them. Partial downloads stay on disk, and a
+// fetch for the same tree continues them.
+func (s *Store) Close() {
+	s.cancel()
+	s.wg.Wait()
 }
 
 // CheckWritable creates and removes a file in the store.
@@ -144,6 +173,42 @@ type Objects struct {
 }
 
 var _ lfs.Sink = (*Objects)(nil)
+
+// objectLock is held by the one fetch that downloads an object. waiting counts the fetches that
+// hold it or wait for it, so that the entry can go when nobody is left.
+type objectLock struct {
+	held    chan struct{}
+	waiting int
+}
+
+// Lock waits until no other fetch downloads the object, then keeps the others out until the
+// returned function is called.
+func (o *Objects) Lock(ctx context.Context, oid string) (func(), error) {
+	s := o.store
+	s.mu.Lock()
+	l := s.downloads[oid]
+	if l == nil {
+		l = &objectLock{held: make(chan struct{}, 1)}
+		s.downloads[oid] = l
+	}
+	l.waiting++
+	s.mu.Unlock()
+
+	leave := func() {
+		s.mu.Lock()
+		if l.waiting--; l.waiting == 0 {
+			delete(s.downloads, oid)
+		}
+		s.mu.Unlock()
+	}
+	select {
+	case l.held <- struct{}{}:
+		return func() { <-l.held; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, context.Cause(ctx)
+	}
+}
 
 // Has reports whether the store holds the object.
 func (o *Objects) Has(oid string) bool {
