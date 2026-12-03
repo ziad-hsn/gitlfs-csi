@@ -67,6 +67,30 @@ type Snapshot struct {
 	Entries []Entry
 }
 
+// PlainFile returns the contents of the file at path, and false when the tree has no entry there.
+// The file must be a regular file stored in Git: a symlink or an LFS pointer is an error, and so
+// is a file larger than limit bytes.
+func (s *Snapshot) PlainFile(path string, limit int64) ([]byte, bool, error) {
+	i := sort.Search(len(s.Entries), func(i int) bool { return s.Entries[i].Path >= path })
+	if i == len(s.Entries) || s.Entries[i].Path != path {
+		return nil, false, nil
+	}
+	e := &s.Entries[i]
+	switch {
+	case e.Kind != KindFile:
+		return nil, true, fmt.Errorf("%w: %q is a symlink, not a file", ErrUnsupported, path)
+	case e.Pointer != nil:
+		return nil, true, fmt.Errorf("%w: %q is stored in LFS, not in Git", ErrUnsupported, path)
+	case e.Size > limit:
+		return nil, true, fmt.Errorf("%w: %q is %d bytes, more than %d", ErrLimit, path, e.Size, limit)
+	}
+	data, err := readAll(e.obj)
+	if err != nil {
+		return nil, true, fmt.Errorf("file %q: %w", path, err)
+	}
+	return data, true, nil
+}
+
 // SnapshotLimits bound the memory a snapshot may use. Zero fields take the defaults.
 type SnapshotLimits struct {
 	// MaxPackBytes bounds the pack, which is read into memory (default 512 MiB).

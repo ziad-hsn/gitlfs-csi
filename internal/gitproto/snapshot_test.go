@@ -22,6 +22,21 @@ import (
 // off.
 func buildPack(t *testing.T, files map[string][]byte, window uint) (string, []byte) {
 	t.Helper()
+	return buildPackWithLinks(t, files, nil, window)
+}
+
+// buildPackWithLinks is buildPack with symlinks: links maps a name to its target.
+func buildPackWithLinks(t *testing.T, files map[string][]byte, links map[string]string, window uint) (string, []byte) {
+	t.Helper()
+	modes := map[string]filemode.FileMode{}
+	all := map[string][]byte{}
+	for name, data := range files {
+		all[name], modes[name] = data, filemode.Regular
+	}
+	for name, target := range links {
+		all[name], modes[name] = []byte(target), filemode.Symlink
+	}
+	files = all
 	store := memory.NewStorage()
 	put := func(encode func(plumbing.EncodedObject) error) plumbing.Hash {
 		obj := store.NewEncodedObject()
@@ -55,7 +70,7 @@ func buildPack(t *testing.T, files map[string][]byte, window uint) (string, []by
 			return w.Close()
 		})
 		hashes = append(hashes, h)
-		tree.Entries = append(tree.Entries, object.TreeEntry{Name: name, Mode: filemode.Regular, Hash: h})
+		tree.Entries = append(tree.Entries, object.TreeEntry{Name: name, Mode: modes[name], Hash: h})
 	}
 	treeHash := put(tree.Encode)
 	who := object.Signature{Name: "test", Email: "test@example.test", When: time.Unix(0, 0).UTC()}
@@ -121,6 +136,41 @@ func TestReadSnapshotOfBuiltPack(t *testing.T) {
 	defer r.Close()
 	if b, err := io.ReadAll(r); err != nil || string(b) != "hello\n" {
 		t.Fatalf("plain.txt content %q, %v", b, err)
+	}
+}
+
+func TestSnapshotPlainFile(t *testing.T) {
+	const config = "[lfs]\n\turl = https://lfs.example.test/models\n"
+	commit, pack := buildPackWithLinks(t, map[string][]byte{
+		".lfsconfig": []byte(config),
+		"empty":      {},
+		"model.bin":  []byte(validPointer),
+	}, map[string]string{"link": ".lfsconfig"}, 0)
+	snap, err := ReadSnapshot(bytes.NewReader(pack), commit, SnapshotLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, ok, err := snap.PlainFile(".lfsconfig", 1024)
+	if err != nil || !ok || string(data) != config {
+		t.Fatalf(".lfsconfig: %q, %v, %v", data, ok, err)
+	}
+	if data, ok, err := snap.PlainFile("empty", 1024); err != nil || !ok || len(data) != 0 {
+		t.Fatalf("empty: %q, %v, %v", data, ok, err)
+	}
+	for _, missing := range []string{"absent", ".lfsconfi", ".lfsconfig2", ""} {
+		if _, ok, err := snap.PlainFile(missing, 1024); ok || err != nil {
+			t.Errorf("%q: ok=%v, %v", missing, ok, err)
+		}
+	}
+	if _, _, err := snap.PlainFile(".lfsconfig", int64(len(config))-1); !errors.Is(err, ErrLimit) {
+		t.Errorf("over the limit: want ErrLimit, got %v", err)
+	}
+	if _, _, err := snap.PlainFile("model.bin", 1024); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "LFS") {
+		t.Errorf("LFS pointer: got %v", err)
+	}
+	if _, _, err := snap.PlainFile("link", 1024); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("symlink: got %v", err)
 	}
 }
 
