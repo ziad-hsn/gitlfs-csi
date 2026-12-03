@@ -171,6 +171,11 @@ func isObject(r request) bool { return r.method == http.MethodGet }
 // dirSink keeps partial files and finished objects in one directory.
 type dirSink struct{ dir string }
 
+func (s dirSink) Has(oid string) bool {
+	_, err := os.Stat(filepath.Join(s.dir, oid))
+	return err == nil
+}
+
 func (s dirSink) PartialPath(oid string) string { return filepath.Join(s.dir, oid+".partial") }
 func (s dirSink) Complete(oid string) error {
 	return os.Rename(s.PartialPath(oid), filepath.Join(s.dir, oid))
@@ -301,6 +306,35 @@ func TestFetch(t *testing.T) {
 	}
 	if requests.count(isBatch) != 1 || requests.count(isObject) < 2 {
 		t.Fatalf("%d batch requests and %d object requests", requests.count(isBatch), requests.count(isObject))
+	}
+}
+
+// An object the sink already has is not downloaded again, but the server is still asked about it:
+// its answer is what entitles this repository to the object.
+func TestFetchAsksAboutObjectsItAlreadyHas(t *testing.T) {
+	o := testObjects(t)[0]
+	sink := dirSink{t.TempDir()}
+	c := testClient(t)
+	if err := c.Fetch(testCtx(t), []lfs.Object{o}, sink); err != nil {
+		t.Fatal(err)
+	}
+	requests := watch(c)
+	if err := c.Fetch(testCtx(t), []lfs.Object{o}, sink); err != nil {
+		t.Fatal(err)
+	}
+	if requests.count(isBatch) != 1 || requests.count(isObject) != 0 {
+		t.Fatalf("%d batch requests and %d object requests, want 1 and 0", requests.count(isBatch), requests.count(isObject))
+	}
+
+	// A file with the id of an object the server refuses does not make the fetch succeed.
+	unknown := lfs.Object{OID: strings.Repeat("cd", 32), Size: 3}
+	if err := os.WriteFile(filepath.Join(sink.dir, unknown.OID), []byte("abc"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Fetch(testCtx(t), []lfs.Object{o, unknown}, sink)
+	var oe *lfs.ObjectError
+	if !errors.As(err, &oe) || oe.OID != unknown.OID {
+		t.Fatalf("want the server's refusal of the unknown object, got %v", err)
 	}
 }
 

@@ -34,6 +34,8 @@ const (
 
 // Sink is where downloaded objects go.
 type Sink interface {
+	// Has reports whether the sink already holds the complete object.
+	Has(oid string) bool
 	// PartialPath returns the path of the file that collects an object's content while it
 	// downloads. The file outlives a failed attempt, and a later one continues it.
 	PartialPath(oid string) string
@@ -42,10 +44,15 @@ type Sink interface {
 	Complete(oid string) error
 }
 
-// Fetch downloads objects into sink, several at a time. A failed request is tried again when
-// another try can succeed: a network error, a timeout, or a status of 408, 429 or 5xx. An
-// action that has reached its expiry is replaced by a new batch request before it is used. The
-// first object that cannot be downloaded ends the fetch, and its error names the object.
+// Fetch makes sink hold objects. It asks the server about every one of them, including those
+// the sink already has: a sink may be shared between repositories, and the server's answer is
+// what entitles this one to an object. Only the missing objects are downloaded, several at a
+// time.
+//
+// A failed request is tried again when another try can succeed: a network error, a timeout, or
+// a status of 408, 429 or 5xx. An action that has reached its expiry is replaced by a new batch
+// request before it is used. The first object that is refused or cannot be downloaded ends the
+// fetch, and its error names the object.
 func (c *Client) Fetch(ctx context.Context, objects []Object, sink Sink) error {
 	if err := validateObjects(objects); err != nil {
 		return err
@@ -61,6 +68,9 @@ func (c *Client) Fetch(ctx context.Context, objects []Object, sink Sink) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(c.concurrency)
 	for _, a := range actions {
+		if sink.Has(a.OID) {
+			continue
+		}
 		g.Go(func() error { return c.fetchObject(ctx, a, sink) })
 	}
 	return g.Wait()
