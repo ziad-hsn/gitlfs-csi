@@ -382,6 +382,69 @@ func TestFetchReplacesAPartialFileThatIsTooLong(t *testing.T) {
 	}
 }
 
+// TestFetchEveryObject downloads every LFS object of the test commit. The largest one is
+// interrupted first and then resumed. The objects need room, so the test runs only when
+// LFSCSI_TEST_ALL_OBJECTS_DIR names a directory to work in; it removes what it wrote.
+func TestFetchEveryObject(t *testing.T) {
+	parent := os.Getenv("LFSCSI_TEST_ALL_OBJECTS_DIR")
+	if parent == "" {
+		t.Skip("LFSCSI_TEST_ALL_OBJECTS_DIR is not set")
+	}
+	dir, err := os.MkdirTemp(parent, "objects-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sink := dirSink{dir}
+	objects := testObjects(t)
+	largest := objects[len(objects)-1]
+	c := testClient(t, lfs.WithConcurrency(2))
+
+	// Stop the first fetch once part of the largest object is on disk.
+	cut := min(largest.Size/2, 64<<20)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for ctx.Err() == nil {
+			if info, err := os.Stat(sink.PartialPath(largest.OID)); err == nil && info.Size() >= cut {
+				cancel()
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	err = c.Fetch(ctx, []lfs.Object{largest}, sink)
+	cancel()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want the interrupted fetch to end with context.Canceled, got %v", err)
+	}
+	info, err := os.Stat(sink.PartialPath(largest.OID))
+	if err != nil || info.Size() < cut || info.Size() >= largest.Size {
+		t.Fatalf("partial file after the interruption: %v, %v", info, err)
+	}
+	kept := info.Size()
+
+	requests := watch(c)
+	all, stop := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer stop()
+	start := time.Now()
+	if err := c.Fetch(all, objects, sink); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	resumed := requests.count(func(r request) bool { return isObject(r) && r.rng != "" && r.status == http.StatusPartialContent })
+	if resumed != 1 || requests.count(isObject) != len(objects) {
+		t.Fatalf("%d object requests, %d of them resumed; want %d and 1", requests.count(isObject), resumed, len(objects))
+	}
+
+	var total int64
+	for _, o := range objects {
+		if got := fileSHA256(t, filepath.Join(dir, o.OID)); got != o.OID {
+			t.Errorf("object %s has sha256 %s", o.OID[:8], got[:8])
+		}
+		total += o.Size
+	}
+	t.Logf("%d objects, %d bytes, fetched in %s; the largest (%d bytes) resumed from byte %d", len(objects), total, elapsed.Round(time.Second), largest.Size, kept)
+}
+
 // With the clock moved past every expiry, each action is renewed before it is used.
 func TestFetchRenewsAnExpiredAction(t *testing.T) {
 	o := testObjects(t)[0]
