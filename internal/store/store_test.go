@@ -123,6 +123,38 @@ func TestRepositoryIDAndTreePath(t *testing.T) {
 	}
 }
 
+func TestTreeOf(t *testing.T) {
+	const url = "https://git.example.test/team/models.git"
+	tree, err := TreeOf(url, testCommit)
+	if err != nil || tree != (Tree{Repository: RepositoryID(url), Commit: testCommit}) {
+		t.Fatalf("%+v, %v", tree, err)
+	}
+	// Ensure fetches into the tree TreeOf names, whichever way the URL is spelled.
+	if slash, err := TreeOf(url+"/", testCommit); err != nil || slash != tree {
+		t.Fatalf("with a trailing slash: %+v, %v", slash, err)
+	}
+	if other, err := TreeOf("https://git.example.test/team/other.git", testCommit); err != nil || other.Repository == tree.Repository {
+		t.Fatalf("another repository: %+v, %v", other, err)
+	}
+	for name, bad := range map[string]string{
+		"no scheme":   "git.example.test/team/models.git",
+		"ssh":         "ssh://git@git.example.test/team/models.git",
+		"userinfo":    "https://user:secret@git.example.test/team/models.git",
+		"query":       url + "?ref=main",
+		"empty":       "",
+		"no host":     "https:///models.git",
+		"with a tab":  "https://git.example.test/team\t/models.git",
+		"unparseable": "https://git.example.test/%zz",
+	} {
+		_, err := TreeOf(bad, testCommit)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: the error contains the URL's credential: %v", name, err)
+		}
+	}
+}
+
 func TestObjects(t *testing.T) {
 	s := openStore(t)
 	objects := s.Objects()

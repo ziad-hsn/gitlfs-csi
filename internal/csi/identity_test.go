@@ -105,16 +105,13 @@ func TestIdentity(t *testing.T) {
 		t.Fatalf("Probe: %v, %v", probe, err)
 	}
 
-	if os.Geteuid() == 0 {
-		t.Skip("root writes to read-only directories")
-	}
-	tmp := filepath.Join(root, "tmp", "objects")
-	if err := os.Chmod(tmp, 0o500); err != nil {
+	// Moving the directory away stops every user, root included.
+	tmp, away := filepath.Join(root, "tmp", "objects"), filepath.Join(root, "tmp", "away")
+	if err := os.Rename(tmp, away); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		// Without this the test's own cleanup cannot remove the directory.
-		if err := os.Chmod(tmp, 0o700); err != nil {
+		if err := os.Rename(away, tmp); err != nil {
 			t.Error(err)
 		}
 	})

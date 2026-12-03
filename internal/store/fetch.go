@@ -26,6 +26,25 @@ type Repository struct {
 	LFSCredentials transport.Credentials
 }
 
+// TreeOf names the tree of a commit of the repository with the given Git URL, the tree Ensure
+// fetches for them. Spellings of one URL that differ only in a trailing slash name one tree.
+func TreeOf(gitURL, commit string) (Tree, error) {
+	base, err := baseURL(gitURL)
+	if err != nil {
+		return Tree{}, err
+	}
+	return Tree{Repository: RepositoryID(base), Commit: commit}, nil
+}
+
+// baseURL returns a Git URL in the form the store names repositories by.
+func baseURL(gitURL string) (string, error) {
+	base, err := transport.BaseURL(gitURL)
+	if err != nil {
+		return "", fmt.Errorf("store: git URL: %w", err)
+	}
+	return base, nil
+}
+
 // job is one fetch of a tree. err may be read once done is closed.
 type job struct {
 	done chan struct{}
@@ -40,9 +59,9 @@ type job struct {
 // A fetch that failed gives its error to the callers waiting for it, or keeps it for the next
 // call if nobody was waiting. The call after that starts a new fetch.
 func (s *Store) Ensure(ctx context.Context, repo Repository, commit string) (string, error) {
-	gitURL, err := transport.BaseURL(repo.GitURL)
+	gitURL, err := baseURL(repo.GitURL)
 	if err != nil {
-		return "", fmt.Errorf("store: git URL: %w", err)
+		return "", err
 	}
 	repo.GitURL = gitURL
 	tree := Tree{Repository: RepositoryID(gitURL), Commit: commit}

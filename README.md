@@ -14,14 +14,22 @@ Under development. The driver does not mount volumes yet.
 ```sh
 make build
 make lint
-go test ./internal/csi ./internal/transport
+make test
 ```
 
 The CRD in `deploy/crd` and the DeepCopy methods are generated from
 `internal/repository/types.go`. After changing that file, run `make generate manifests`.
 
-The tests in `internal/gitproto`, `internal/lfs` and `internal/store` talk to a Git server and an
-LFS server. They fail without these variables:
+The tests use real services and fail where one is missing:
+
+| Packages | Need |
+|---|---|
+| `internal/gitproto`, `internal/lfs`, `internal/store` | a Git server and an LFS server |
+| `internal/repository` | an API server |
+| `internal/mount` | the right to mount |
+| `internal/csi` | all three |
+
+### Git server and LFS server
 
 | Variable | Meaning |
 |---|---|
@@ -38,11 +46,21 @@ LFS server. They fail without these variables:
 The manifest is the output of `sha256sum` run in its own directory over every other file there.
 It must list at least one file stored in LFS and one stored in Git. The repository must be
 private and have a `main` branch. The commit needs at least two LFS objects; the tests download
-the two smallest.
-
-The tests in `internal/repository` start a real API server from the binaries that
-`KUBEBUILDER_ASSETS` points to. `make test` downloads them with `setup-envtest` and runs every
-test.
+the two smallest. The first of the non-tip commits is fetched whole by several tests, so it
+should be small.
 
 `TestFetchEveryObject` and `TestEnsureTheWholeCommit` download every LFS object of the commit.
 They run only when `LFSCSI_TEST_ALL_OBJECTS_DIR` names a directory with room for them.
+
+### API server
+
+The tests start a `kube-apiserver` and an `etcd` from the directory that `KUBEBUILDER_ASSETS`
+names. `make test` downloads both with `setup-envtest` and sets the variable.
+
+### Mounts
+
+The tests make real mounts in a mount namespace of their own, so nothing they mount reaches the
+rest of the system. Root gets that namespace directly. Any other user gets it through a user
+namespace, which works where the kernel lets unprivileged user namespaces mount. Ubuntu 24.04 and
+later restrict that through AppArmor (`kernel.apparmor_restrict_unprivileged_userns`); run the
+tests as root there.
