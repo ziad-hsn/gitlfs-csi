@@ -6,6 +6,9 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 // pk frames a text line; the pure-parsing tests below build byte streams with it.
@@ -304,18 +307,24 @@ func TestNewClientValidation(t *testing.T) {
 	for _, bad := range []string{
 		"", "ftp://h/r.git", "git@h:r.git", "http://", "https://u:p@h/r.git", "https://u@h/r.git", "https://h/r.git?x=1", "https://h/r.git#f", "https://h/r.git?",
 	} {
-		if _, err := NewClient(bad, Credentials{}); err == nil {
+		if _, err := NewClient(bad, transport.Credentials{}); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	c, err := NewClient("https://h.example/r.git/", Credentials{})
+	c, err := NewClient("https://h.example/r.git/", transport.Credentials{})
 	if err != nil || c.base != "https://h.example/r.git" {
 		t.Fatalf("trailing slash must be stripped: %v %v", c, err)
 	}
-	if s := (Credentials{Username: "u", Password: "hunter2"}).String(); strings.Contains(s, "hunter2") {
-		t.Fatal("Credentials.String leaks")
-	}
-	if s := fmt.Sprintf("%#v %v %+v", Credentials{Password: "hunter2"}, Credentials{Password: "hunter2"}, Credentials{Password: "hunter2"}); strings.Contains(s, "hunter2") {
-		t.Fatal("formatting leaks the password")
+}
+
+// A read error in the middle of a packet stream is not a protocol violation and keeps its type.
+func TestPktReaderKeepsReadErrors(t *testing.T) {
+	boom := errors.New("connection reset")
+	for _, in := range []string{"", "00", "0010abc"} {
+		r := newPktReader(io.MultiReader(strings.NewReader(in), iotest.ErrReader(boom)))
+		_, err := r.next()
+		if !errors.Is(err, boom) || errors.Is(err, ErrProtocol) {
+			t.Errorf("after %q: got %v", in, err)
+		}
 	}
 }

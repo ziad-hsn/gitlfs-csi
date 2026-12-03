@@ -3,7 +3,6 @@ package gitproto
 import (
 	"errors"
 	"fmt"
-	"strings"
 )
 
 var (
@@ -17,8 +16,6 @@ var (
 	ErrUnsupported = errors.New("unsupported by this client")
 	// ErrLimit is wrapped by errors for data that exceeds a configured size limit.
 	ErrLimit = errors.New("size limit exceeded")
-	// ErrActivityTimeout is the cause of a request cancelled because the server went quiet.
-	ErrActivityTimeout = errors.New("no data received within the activity timeout")
 )
 
 func protocolErrorf(format string, args ...any) error {
@@ -59,23 +56,4 @@ type RemoteError struct {
 
 func (e *RemoteError) Error() string {
 	return fmt.Sprintf("%s: server reported: %s", e.Op, e.Message)
-}
-
-// printable returns b cut to limit bytes, with everything outside printable ASCII replaced.
-func printable(b []byte, limit int) string {
-	if len(b) > limit {
-		b = b[:limit]
-	}
-	var sb strings.Builder
-	for _, c := range b {
-		switch {
-		case c == '\n' || c == '\t':
-			sb.WriteByte(' ')
-		case c >= 0x20 && c < 0x7f:
-			sb.WriteByte(c)
-		default:
-			sb.WriteByte('?')
-		}
-	}
-	return strings.TrimSpace(sb.String())
 }

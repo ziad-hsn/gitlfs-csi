@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 const (
@@ -55,12 +57,12 @@ func (c *Capabilities) HasFeature(cmd, feature string) bool {
 // offer sha1 objects, is an error.
 func (c *Client) Discover(ctx context.Context) (*Capabilities, error) {
 	const op = "info/refs"
-	resp, err := c.do(ctx, op, http.MethodGet, "/info/refs?service=git-upload-pack", contentTypeAdvertisement, nil, nil)
+	body, err := c.do(ctx, op, http.MethodGet, "/info/refs?service=git-upload-pack", contentTypeAdvertisement, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.body.Close()
-	caps, err := parseAdvertisement(io.LimitReader(resp.body, maxAdvertisement), op)
+	defer body.Close()
+	caps, err := parseAdvertisement(io.LimitReader(body, maxAdvertisement), op)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +101,7 @@ func parseAdvertisement(r io.Reader, op string) (*Capabilities, error) {
 	}
 	if first.kind != pktData || string(first.data) != "version 2\n" {
 		// A v1 server starts with "version 1" or a ref line carrying capabilities behind a NUL.
-		return nil, fmt.Errorf("%w: %s: first packet is %s %q, not \"version 2\"", ErrProtocolV2Required, op, first.kind, printable(first.data, 80))
+		return nil, fmt.Errorf("%w: %s: first packet is %s %q, not \"version 2\"", ErrProtocolV2Required, op, first.kind, transport.Printable(first.data, 80))
 	}
 
 	caps := &Capabilities{ObjectFormat: "sha1", Commands: map[string][]string{}, Other: map[string]string{}}
@@ -121,7 +123,7 @@ func parseAdvertisement(r io.Reader, op string) (*Capabilities, error) {
 		}
 		key, value, hasValue := strings.Cut(line, "=")
 		if !capKeyPattern.MatchString(key) {
-			return nil, protocolErrorf("%s: invalid capability key %q", op, printable([]byte(key), 80))
+			return nil, protocolErrorf("%s: invalid capability key %q", op, transport.Printable([]byte(key), 80))
 		}
 		if hasValue && !capValuePattern.MatchString(value) {
 			return nil, protocolErrorf("%s: invalid value for capability %q", op, key)

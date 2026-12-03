@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/git-lfs/pktline"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 // Section terminators of the pkt-line stream.
@@ -55,7 +58,11 @@ func (r *pktReader) next() (pkt, error) {
 		case strings.Contains(err.Error(), "Invalid packet length"):
 			return pkt{}, protocolErrorf("invalid packet length (response-end or reserved packets are not expected over HTTP)")
 		default:
-			return pkt{}, protocolErrorf("malformed packet header: %v", err)
+			if _, ok := errors.AsType[*strconv.NumError](err); ok {
+				return pkt{}, protocolErrorf("malformed packet header: %v", err)
+			}
+			// Anything else is a read error from the connection and keeps its type.
+			return pkt{}, err
 		}
 	}
 	switch length {
@@ -82,10 +89,10 @@ func (p pkt) text() (string, error) {
 	}
 	s, ok := strings.CutSuffix(string(p.data), "\n")
 	if !ok {
-		return "", protocolErrorf("text packet %q has no trailing newline", printable(p.data, 80))
+		return "", protocolErrorf("text packet %q has no trailing newline", transport.Printable(p.data, 80))
 	}
 	if strings.ContainsAny(s, "\x00\n") {
-		return "", protocolErrorf("text packet %q contains NUL or LF", printable(p.data, 80))
+		return "", protocolErrorf("text packet %q contains NUL or LF", transport.Printable(p.data, 80))
 	}
 	return s, nil
 }
@@ -99,7 +106,7 @@ func (p pkt) textOptionalLF() (string, error) {
 	}
 	s := strings.TrimSuffix(string(p.data), "\n")
 	if strings.ContainsAny(s, "\x00\n") {
-		return "", protocolErrorf("text packet %q contains NUL or LF", printable(p.data, 80))
+		return "", protocolErrorf("text packet %q contains NUL or LF", transport.Printable(p.data, 80))
 	}
 	return s, nil
 }
@@ -131,7 +138,7 @@ func errPacket(op string, p pkt) error {
 	if p.kind != pktData || !bytes.HasPrefix(p.data, []byte("ERR ")) {
 		return nil
 	}
-	return &RemoteError{Op: op, Message: printable(bytes.TrimPrefix(p.data, []byte("ERR ")), 512)}
+	return &RemoteError{Op: op, Message: transport.Printable(bytes.TrimPrefix(p.data, []byte("ERR ")), 512)}
 }
 
 // pktBuilder builds a request body.

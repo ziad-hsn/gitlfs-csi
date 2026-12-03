@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 // Ref is one reference reported by ls-refs.
@@ -57,14 +59,14 @@ func (c *Client) LsRefs(ctx context.Context, caps *Capabilities, opts LsRefsOpti
 	if err != nil {
 		return nil, fmt.Errorf("%s: building request: %w", op, err)
 	}
-	resp, err := c.do(ctx, op, http.MethodPost, "/git-upload-pack", contentTypeResult,
+	body, err := c.do(ctx, op, http.MethodPost, "/git-upload-pack", contentTypeResult,
 		http.Header{"Content-Type": {contentTypeRequest}, "Accept": {contentTypeResult}}, b.bytes())
 	if err != nil {
 		return nil, err
 	}
-	defer resp.body.Close()
+	defer body.Close()
 
-	pr := newPktReader(resp.body)
+	pr := newPktReader(body)
 	var refs []Ref
 	for {
 		p, err := pr.next()
@@ -99,14 +101,14 @@ func (c *Client) LsRefs(ctx context.Context, caps *Capabilities, opts LsRefsOpti
 func parseRefLine(op, line string) (Ref, error) {
 	fields := strings.Split(line, " ")
 	if len(fields) < 2 {
-		return Ref{}, protocolErrorf("%s: ref line %q has no ref name", op, printable([]byte(line), 80))
+		return Ref{}, protocolErrorf("%s: ref line %q has no ref name", op, transport.Printable([]byte(line), 80))
 	}
 	if !objectIDPattern.MatchString(fields[0]) {
-		return Ref{}, protocolErrorf("%s: ref line %q: %q is not a 40-hex object id", op, printable([]byte(line), 80), printable([]byte(fields[0]), 48))
+		return Ref{}, protocolErrorf("%s: ref line %q: %q is not a 40-hex object id", op, transport.Printable([]byte(line), 80), transport.Printable([]byte(fields[0]), 48))
 	}
 	r := Ref{ID: fields[0], Name: fields[1]}
 	if r.Name == "" || strings.ContainsAny(r.Name, "\x00") {
-		return Ref{}, protocolErrorf("%s: invalid ref name in %q", op, printable([]byte(line), 80))
+		return Ref{}, protocolErrorf("%s: invalid ref name in %q", op, transport.Printable([]byte(line), 80))
 	}
 	for _, attr := range fields[2:] {
 		switch k, v, _ := strings.Cut(attr, ":"); k {
@@ -121,7 +123,7 @@ func parseRefLine(op, line string) (Ref, error) {
 			}
 			r.Peeled = v
 		default:
-			return Ref{}, protocolErrorf("%s: unknown ref attribute %q on %s", op, printable([]byte(attr), 40), r.Name)
+			return Ref{}, protocolErrorf("%s: unknown ref attribute %q on %s", op, transport.Printable([]byte(attr), 40), r.Name)
 		}
 	}
 	return r, nil

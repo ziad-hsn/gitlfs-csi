@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 func TestDiscover(t *testing.T) {
@@ -35,7 +37,7 @@ func TestDiscover(t *testing.T) {
 
 func TestDiscoverCredentials(t *testing.T) {
 	t.Run("anonymous is refused with a challenge", func(t *testing.T) {
-		c, err := NewClient(testURL(t), Credentials{})
+		c, err := NewClient(testURL(t), transport.Credentials{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,11 +88,33 @@ func TestRedirectIsRefused(t *testing.T) {
 	}
 }
 
-func TestResponseTimeoutIsActivityTimeout(t *testing.T) {
+func TestResponseTimeout(t *testing.T) {
 	c := testClient(t, WithResponseTimeout(time.Microsecond))
 	_, err := c.Discover(testCtx(t))
-	if !errors.Is(err, ErrActivityTimeout) {
+	if !errors.Is(err, transport.ErrActivityTimeout) {
 		t.Fatalf("want ErrActivityTimeout, got %v", err)
+	}
+}
+
+// A body that stops arriving ends the request. The timeout here is shorter than any pause in a
+// pack of this size, so the read fails before the pack is complete.
+func TestActivityTimeoutCutsTheBody(t *testing.T) {
+	fast := testClient(t)
+	caps, err := fast.Discover(testCtx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testClient(t, WithActivityTimeout(time.Nanosecond))
+	fr, err := c.Fetch(testCtx(t), caps, testCommit(t))
+	if err == nil {
+		_, err = io.Copy(io.Discard, fr.Pack)
+		fr.Pack.Close()
+	}
+	if !errors.Is(err, transport.ErrActivityTimeout) {
+		t.Fatalf("want ErrActivityTimeout, got %v", err)
+	}
+	if errors.Is(err, ErrProtocol) {
+		t.Fatalf("a timeout must not be reported as a protocol violation: %v", err)
 	}
 }
 

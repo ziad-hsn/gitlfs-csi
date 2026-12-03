@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 // mustEnv returns a required environment variable. The tests talk to a real server; a missing
@@ -24,8 +26,8 @@ func mustEnv(t testing.TB, key string) string {
 
 func testURL(t testing.TB) string { return mustEnv(t, "LFSCSI_TEST_GIT_URL") }
 
-func testCreds(t testing.TB) Credentials {
-	return Credentials{Username: mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD")}
+func testCreds(t testing.TB) transport.Credentials {
+	return transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD")}
 }
 
 // testCommit is a commit of the test repository whose tree holds the manifest.

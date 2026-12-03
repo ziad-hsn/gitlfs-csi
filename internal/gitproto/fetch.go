@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 // FetchResponse is the answer to a fetch of one commit with depth 1.
@@ -46,14 +48,14 @@ func (c *Client) Fetch(ctx context.Context, caps *Capabilities, commit string) (
 	if err != nil {
 		return nil, fmt.Errorf("%s: building request: %w", op, err)
 	}
-	resp, err := c.do(ctx, op, http.MethodPost, "/git-upload-pack", contentTypeResult,
+	body, err := c.do(ctx, op, http.MethodPost, "/git-upload-pack", contentTypeResult,
 		http.Header{"Content-Type": {contentTypeRequest}, "Accept": {contentTypeResult}}, b.bytes())
 	if err != nil {
 		return nil, err
 	}
-	fr, err := parseFetchResponse(resp.body, commit)
+	fr, err := parseFetchResponse(body, commit)
 	if err != nil {
-		resp.body.Close()
+		body.Close()
 		return nil, err
 	}
 	return fr, nil
@@ -95,7 +97,7 @@ func parseFetchResponse(body io.ReadCloser, commit string) (*FetchResponse, erro
 			fr.Pack = &packReader{pr: pr, body: body}
 			return fr, nil
 		default:
-			return nil, protocolErrorf("%s: unexpected section %q (a request with done and deepen 1 allows only shallow-info and packfile)", op, printable([]byte(header), 40))
+			return nil, protocolErrorf("%s: unexpected section %q (a request with done and deepen 1 allows only shallow-info and packfile)", op, transport.Printable([]byte(header), 40))
 		}
 	}
 }
@@ -122,16 +124,16 @@ func readShallowInfo(pr *pktReader, commit string) ([]string, error) {
 		switch verb {
 		case "shallow":
 			if !objectIDPattern.MatchString(id) {
-				return nil, protocolErrorf("%s: %q is not a 40-hex object id", op, printable([]byte(id), 48))
+				return nil, protocolErrorf("%s: %q is not a 40-hex object id", op, transport.Printable([]byte(id), 48))
 			}
 			if id != commit {
 				return nil, protocolErrorf("%s: server marked %s shallow, but only the wanted commit %s can be at depth 1", op, id, commit)
 			}
 			shallow = append(shallow, id)
 		case "unshallow":
-			return nil, protocolErrorf("%s: unshallow %q sent, but no shallow commits were declared", op, printable([]byte(id), 48))
+			return nil, protocolErrorf("%s: unshallow %q sent, but no shallow commits were declared", op, transport.Printable([]byte(id), 48))
 		default:
-			return nil, protocolErrorf("%s: unexpected line %q", op, printable([]byte(line), 80))
+			return nil, protocolErrorf("%s: unexpected line %q", op, transport.Printable([]byte(line), 80))
 		}
 	}
 }
@@ -187,7 +189,7 @@ func (r *packReader) Read(p []byte) (int, error) {
 		case bandProgress:
 			// Progress text is informational; "no-progress" was requested, so little arrives.
 		case bandFatal:
-			r.err = &RemoteError{Op: op, Message: printable(pk.data[1:], 512)}
+			r.err = &RemoteError{Op: op, Message: transport.Printable(pk.data[1:], 512)}
 			return 0, r.err
 		default:
 			r.err = protocolErrorf("%s: unknown side-band channel %d", op, pk.data[0])

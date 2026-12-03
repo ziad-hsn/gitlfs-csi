@@ -20,6 +20,7 @@ import (
 	"github.com/go-git/go-git/v5/storage/memory"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 // EntryKind distinguishes the two kinds of tree entry a snapshot contains. Directories are implied
@@ -255,7 +256,7 @@ func validName(n string) error {
 	case n == "" || n == "." || n == "..":
 		return protocolErrorf("invalid tree entry name %q", n)
 	case strings.ContainsAny(n, "/\x00"):
-		return protocolErrorf("tree entry name %q contains a separator or NUL", printable([]byte(n), 40))
+		return protocolErrorf("tree entry name %q contains a separator or NUL", transport.Printable([]byte(n), 40))
 	case strings.EqualFold(n, ".git"):
 		return fmt.Errorf("%w: tree entry named %q", ErrUnsupported, n)
 	}
