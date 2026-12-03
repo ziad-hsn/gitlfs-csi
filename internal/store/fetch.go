@@ -45,6 +45,18 @@ func baseURL(gitURL string) (string, error) {
 	return base, nil
 }
 
+// ServerError is the failure of a fetch in an exchange with one of the two servers. Its text can
+// contain what the server sent.
+type ServerError struct {
+	// Server is "Git" or "LFS".
+	Server string
+	Err    error
+}
+
+func (e *ServerError) Error() string { return e.Server + " server: " + e.Err.Error() }
+
+func (e *ServerError) Unwrap() error { return e.Err }
+
 // job is one fetch of a tree. err may be read once done is closed.
 type job struct {
 	done chan struct{}
@@ -129,7 +141,7 @@ func (s *Store) fetch(ctx context.Context, tree Tree, repo Repository) error {
 			return err
 		}
 		if err := client.Fetch(ctx, objects, s.Objects()); err != nil {
-			return err
+			return &ServerError{Server: "LFS", Err: err}
 		}
 	}
 	return build.finish()
@@ -146,11 +158,11 @@ func (s *Store) fetchGit(ctx context.Context, tree Tree, repo Repository) (*tree
 	}
 	caps, err := git.Discover(ctx)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", &ServerError{Server: "Git", Err: err}
 	}
 	snap, err := git.FetchSnapshot(ctx, caps, tree.Commit, s.limits)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", &ServerError{Server: "Git", Err: err}
 	}
 	if err := s.checkSpace(snap); err != nil {
 		return nil, nil, "", err

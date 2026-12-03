@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,8 +29,8 @@ import (
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
-// The tests of this package mount trees, so they run in a mount namespace of their own. They
-// stop the API server that the Node tests start on first use.
+// The Node tests mount trees, so the tests run in a mount namespace of their own where the
+// kernel allows one. They stop the API server that the Node tests start on first use.
 func TestMain(m *testing.M) {
 	mounttest.Enter()
 	code := m.Run()
@@ -126,14 +128,21 @@ func basicAuth(name, username, password string) *corev1.Secret {
 // left to the repository's own configuration.
 func testRepository(t *testing.T, namespaces ...string) string {
 	t.Helper()
+	return createRepository(t, mustEnv(t, "LFSCSI_TEST_GIT_URL"), mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD"), namespaces...)
+}
+
+// createRepository creates an LFSRepository with the given Git URL and Git credentials, and the
+// LFS credentials of the test repository.
+func createRepository(t *testing.T, gitURL, gitUsername, gitPassword string, namespaces ...string) string {
+	t.Helper()
 	n := objects.Add(1)
 	name, git, lfs := fmt.Sprintf("models-%d", n), fmt.Sprintf("git-%d", n), fmt.Sprintf("lfs-%d", n)
-	repositorytest.Create(t, basicAuth(git, mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD")))
+	repositorytest.Create(t, basicAuth(git, gitUsername, gitPassword))
 	repositorytest.Create(t, basicAuth(lfs, mustEnv(t, "LFSCSI_TEST_LFS_USERNAME"), mustEnv(t, "LFSCSI_TEST_LFS_PASSWORD")))
 	repositorytest.Create(t, &repository.LFSRepository{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: repository.Spec{
-			Git:               repository.Git{URL: mustEnv(t, "LFSCSI_TEST_GIT_URL"), CredentialsSecretRef: &repository.SecretRef{Name: git}},
+			Git:               repository.Git{URL: gitURL, CredentialsSecretRef: &repository.SecretRef{Name: git}},
 			LFS:               &repository.LFS{CredentialsSecretRef: &repository.SecretRef{Name: lfs}},
 			AllowedNamespaces: namespaces,
 		},
@@ -141,14 +150,48 @@ func testRepository(t *testing.T, namespaces ...string) string {
 	return name
 }
 
+// lockedBuffer collects the log of a service for a test to read.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// testLog writes log records to the test's own log, which shows them when the test fails.
+type testLog struct{ t testing.TB }
+
+func (w testLog) Write(p []byte) (int, error) {
+	w.t.Log(strings.TrimSuffix(string(p), "\n"))
+	return len(p), nil
+}
+
 // startNode serves a Node service over the store and returns a client for it and the service.
+// The service logs to the test.
 func startNode(t *testing.T, s *store.Store, wait time.Duration) (csipb.NodeClient, *Node) {
+	t.Helper()
+	return startNodeLogging(t, s, wait, testLog{t})
+}
+
+// startNodeLogging is startNode with the service's log written to w.
+func startNodeLogging(t *testing.T, s *store.Store, wait time.Duration, w io.Writer) (csipb.NodeClient, *Node) {
 	t.Helper()
 	node, err := NewNode(NodeOptions{
 		NodeID:       "node-1",
 		Store:        s,
 		Repositories: repository.NewReader(repositorytest.Client(t), repositorytest.Namespace),
 		PublishWait:  wait,
+		Log:          slog.New(slog.NewTextHandler(w, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +204,7 @@ func startNode(t *testing.T, s *store.Store, wait time.Duration) (csipb.NodeClie
 // exists, the target does not. What a test mounts there is unmounted when the test ends.
 func targetPath(t *testing.T) string {
 	t.Helper()
+	mounttest.Require(t)
 	target := filepath.Join(t.TempDir(), "mount")
 	t.Cleanup(func() {
 		if err := mount.Unmount(target); err != nil {

@@ -113,6 +113,15 @@ func TestReaderGet(t *testing.T) {
 		}
 	})
 
+	t.Run("API server does not answer", func(t *testing.T) {
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := reader.Get(gone, "both")
+		if !errors.Is(err, repository.ErrUnavailable) || errors.Is(err, repository.ErrNotFound) || errors.Is(err, repository.ErrMisconfigured) {
+			t.Fatalf("got %v", err)
+		}
+	})
+
 	misconfigured := map[string]string{
 		"secret-absent":         "Secret driver/absent does not exist",
 		"secret-opaque":         `has type "Opaque"`,

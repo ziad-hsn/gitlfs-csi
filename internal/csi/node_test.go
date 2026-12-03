@@ -1,6 +1,7 @@
 package csi
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func TestNewNode(t *testing.T) {
 	// The constructor only keeps the reader.
 	reader := repository.NewReader(nil, "driver")
 	valid := func() NodeOptions {
-		return NodeOptions{NodeID: "node-1", Store: s, Repositories: reader, PublishWait: time.Minute}
+		return NodeOptions{NodeID: "node-1", Store: s, Repositories: reader, PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler)}
 	}
 	for _, id := range []string{"node-1", "n", strings.Repeat("n", 256)} {
 		o := valid()
@@ -34,6 +35,7 @@ func TestNewNode(t *testing.T) {
 		"no reader":        func(o *NodeOptions) { o.Repositories = nil },
 		"no publish wait":  func(o *NodeOptions) { o.PublishWait = 0 },
 		"negative wait":    func(o *NodeOptions) { o.PublishWait = -time.Second },
+		"no logger":        func(o *NodeOptions) { o.Log = nil },
 	} {
 		o := valid()
 		mutate(&o)
@@ -45,7 +47,7 @@ func TestNewNode(t *testing.T) {
 
 func TestNodeInformation(t *testing.T) {
 	s, _ := openStore(t)
-	node, err := NewNode(NodeOptions{NodeID: "node-1", Store: s, Repositories: repository.NewReader(nil, "driver"), PublishWait: time.Minute})
+	node, err := NewNode(NodeOptions{NodeID: "node-1", Store: s, Repositories: repository.NewReader(nil, "driver"), PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

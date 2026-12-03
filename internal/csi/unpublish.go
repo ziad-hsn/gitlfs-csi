@@ -28,19 +28,30 @@ func (n *Node) NodeUnpublishVolume(_ context.Context, req *csipb.NodeUnpublishVo
 	}
 	defer release()
 
-	if err := mount.Unmount(target); err != nil {
+	if err := n.unpublish(volumeID, target); err != nil {
+		// Everything in the error happened on the node, so its text can go to the caller.
+		code := codes.Internal
 		if errors.Is(err, unix.EBUSY) {
-			// The volume is still in use, so it keeps its reference.
-			return nil, status.Error(codes.FailedPrecondition, err.Error())
+			code = codes.FailedPrecondition
 		}
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-	if err := n.store.RemoveReference(volumeID); err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-	if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, status.Error(codes.Internal, err.Error())
+		n.log.Warn("unpublishing a volume failed", "volume", volumeID, "code", code.String(), "error", err)
+		return nil, status.Error(code, err.Error())
 	}
 	n.collect()
 	return &csipb.NodeUnpublishVolumeResponse{}, nil
+}
+
+// unpublish removes the mount, the reference and the target directory of a volume. A mount that
+// is in use stops it before the reference: the volume still shows the tree.
+func (n *Node) unpublish(volumeID, target string) error {
+	if err := mount.Unmount(target); err != nil {
+		return err
+	}
+	if err := n.store.RemoveReference(volumeID); err != nil {
+		return err
+	}
+	if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }

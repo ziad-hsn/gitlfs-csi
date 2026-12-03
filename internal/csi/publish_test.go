@@ -3,6 +3,8 @@ package csi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -217,7 +219,7 @@ func TestNodePublishVolumeRejects(t *testing.T) {
 		{"repository does not exist", func(r *request) { r.VolumeContext[AttrRepository] = "no-such-repository" }, codes.NotFound, "no-such-repository"},
 		{"namespace not allowed", func(r *request) { r.VolumeContext[ctxPodNS] = "other" }, codes.PermissionDenied, `"other"`},
 		{"repository without its Secret", func(r *request) { r.VolumeContext[AttrRepository] = broken }, codes.FailedPrecondition, "absent"},
-		{"commit the server does not have", func(r *request) { r.VolumeContext[AttrRevision] = strings.Repeat("ab", 20) }, codes.Internal, ""},
+		{"commit the server does not have", func(r *request) { r.VolumeContext[AttrRevision] = strings.Repeat("ab", 20) }, codes.NotFound, "the Git server does not have the commit"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -246,6 +248,7 @@ func TestNodePublishVolumeRejects(t *testing.T) {
 
 // A failure after the tree is ready leaves no reference either.
 func TestNodePublishVolumeMountFails(t *testing.T) {
+	mounttest.Require(t)
 	s, root := fetchedStore(t)
 	node, _ := startNode(t, s, time.Minute)
 	// The kubelet creates the parent of the target; here it is missing.
@@ -260,5 +263,65 @@ func TestNodePublishVolumeMountFails(t *testing.T) {
 	// What other volumes use is still there.
 	if !referenced(t, root, "kept-by-the-tests") {
 		t.Fatal("the reference of another volume is gone")
+	}
+}
+
+// What the real servers answer is told apart, and what they send goes to the log, not into the
+// message.
+func TestNodePublishVolumeServerErrors(t *testing.T) {
+	s, root := fetchedStore(t)
+	var logged lockedBuffer
+	node, _ := startNodeLogging(t, s, time.Minute, &logged)
+	gitURL, username, password := mustEnv(t, "LFSCSI_TEST_GIT_URL"), mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD")
+	parsed, err := url.Parse(gitURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A commit the store does not hold, so that every call goes to the server.
+	absent := strings.Repeat("cd", 20)
+
+	tests := []struct {
+		name              string
+		gitURL, gitSecret string
+		code              codes.Code
+		message, logged   string
+		stays             bool
+	}{
+		{"wrong password", gitURL, "wrong", codes.Unauthenticated, "the Git server answered HTTP 401 (Unauthorized) to the info/refs request", "401", false},
+		{"repository the server does not have", strings.TrimSuffix(gitURL, ".git") + "-absent.git", password, codes.NotFound, "the Git server answered HTTP 404 (Not Found) to the info/refs request", "404", false},
+		{"commit the server does not have", gitURL, password, codes.NotFound, "the Git server does not have the commit", "not our ref", false},
+		// Nothing listens on the discard port.
+		{"server that cannot be reached", "http://127.0.0.1:9/models.git", password, codes.Unavailable, "the Git server could not be reached", "connection refused", true},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			volumeID, target := fmt.Sprintf("server-error-%d", i), targetPath(t)
+			repo := createRepository(t, tt.gitURL, username, tt.gitSecret, "ml")
+			before := len(logged.String())
+			_, err := node.NodePublishVolume(testCtx(t), publishRequest(volumeID, target, repo, absent, "ml"))
+			if status.Code(err) != tt.code || !strings.Contains(err.Error(), tt.message) {
+				t.Fatalf("want %s with %q, got %v", tt.code, tt.message, err)
+			}
+			for _, private := range []string{password, parsed.Host, parsed.Hostname(), "127.0.0.1", "://"} {
+				if strings.Contains(err.Error(), private) {
+					t.Fatalf("the message contains %q: %v", private, err)
+				}
+			}
+			// The log has the cause in the server's or the system's own words, and the volume.
+			if entry := logged.String()[before:]; !strings.Contains(entry, tt.logged) || !strings.Contains(entry, volumeID) {
+				t.Fatalf("the log lacks %q or the volume: %s", tt.logged, entry)
+			}
+			if strings.Contains(logged.String(), password) {
+				t.Fatal("the log contains the password")
+			}
+			if referenced(t, root, volumeID) != tt.stays {
+				t.Fatalf("reference present: %v, want %v", !tt.stays, tt.stays)
+			}
+			// After an answer that leaves the volume in doubt, the kubelet unpublishes it.
+			if _, err := node.NodeUnpublishVolume(testCtx(t), unpublishRequest(volumeID, target)); err != nil {
+				t.Fatal(err)
+			}
+			gone(t, root, volumeID, target)
+		})
 	}
 }

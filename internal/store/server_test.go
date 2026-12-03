@@ -161,6 +161,9 @@ func TestEnsureReportsAFailedFetch(t *testing.T) {
 	if first == nil || errors.Is(first, ErrFetching) {
 		t.Fatalf("want the fetch's own error, got %v", first)
 	}
+	if server, ok := errors.AsType[*ServerError](first); !ok || server.Server != "Git" || !errors.Is(first, gitproto.ErrNotOurRef) {
+		t.Fatalf("want an error of the Git server for a commit it does not have, got %v", first)
+	}
 	if _, err := s.Ensure(testCtx(t), repo, unknown); err == nil || requests.count() != 2 {
 		t.Fatalf("second call: %v after %d fetch requests, want an error after 2", err, requests.count())
 	}

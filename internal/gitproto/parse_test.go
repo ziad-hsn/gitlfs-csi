@@ -231,6 +231,16 @@ func TestParseFetchResponse(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ERR packet for an object the server does not have", func(t *testing.T) {
+		_, err := parseFetchResponse(nopCloser{strings.NewReader(pk("ERR upload-pack: not our ref abc\n"))}, commit)
+		if !errors.Is(err, ErrNotOurRef) {
+			t.Fatalf("want ErrNotOurRef, got %v", err)
+		}
+		_, err = parseFetchResponse(nopCloser{strings.NewReader(pk("ERR access denied\n"))}, commit)
+		if _, remote := errors.AsType[*RemoteError](err); !remote || errors.Is(err, ErrNotOurRef) {
+			t.Fatalf("want a RemoteError that is not ErrNotOurRef, got %v", err)
+		}
+	})
 	streamErrs := []struct {
 		name, in, msg string
 		want          error

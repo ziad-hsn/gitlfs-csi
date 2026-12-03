@@ -3,6 +3,7 @@ package gitproto
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 var (
@@ -16,6 +17,9 @@ var (
 	ErrUnsupported = errors.New("unsupported by this client")
 	// ErrLimit is wrapped by errors for data that exceeds a configured size limit.
 	ErrLimit = errors.New("size limit exceeded")
+	// ErrNotOurRef matches a RemoteError in which the server says it does not have an object
+	// the request asked for, such as the commit of a fetch.
+	ErrNotOurRef = errors.New("the server does not have the requested object")
 )
 
 func protocolErrorf(format string, args ...any) error {
@@ -31,4 +35,10 @@ type RemoteError struct {
 
 func (e *RemoteError) Error() string {
 	return fmt.Sprintf("%s: server reported: %s", e.Op, e.Message)
+}
+
+// Is makes errors.Is(err, ErrNotOurRef) true for the message git's upload-pack sends for an
+// object it does not have: "upload-pack: not our ref <id>".
+func (e *RemoteError) Is(target error) bool {
+	return target == ErrNotOurRef && strings.Contains(e.Message, "not our ref")
 }

@@ -40,6 +40,8 @@ type NodeOptions struct {
 	// leaves it to the kubelet to call again. It must be shorter than the two minutes the kubelet
 	// gives a call.
 	PublishWait time.Duration
+	// Log receives the calls that fail, with the whole error.
+	Log *slog.Logger
 }
 
 // Node is the CSI Node service. The calls it does not define answer UNIMPLEMENTED: the driver
@@ -50,6 +52,7 @@ type Node struct {
 	store        *store.Store
 	repositories *repository.Reader
 	publishWait  time.Duration
+	log          *slog.Logger
 
 	mu sync.Mutex
 	// busy holds the volumes a call is working on.
@@ -67,12 +70,15 @@ func NewNode(o NodeOptions) (*Node, error) {
 		return nil, errors.New("the node service needs a repository reader")
 	case o.PublishWait <= 0:
 		return nil, fmt.Errorf("publish wait must be positive, got %s", o.PublishWait)
+	case o.Log == nil:
+		return nil, errors.New("the node service needs a logger")
 	}
 	return &Node{
 		nodeID:       o.NodeID,
 		store:        o.Store,
 		repositories: o.Repositories,
 		publishWait:  o.PublishWait,
+		log:          o.Log,
 		busy:         map[string]struct{}{},
 	}, nil
 }
@@ -110,12 +116,29 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csipb.NodePublishVolu
 	}
 	defer release()
 
+	err = n.publish(ctx, volumeID, target, attrs)
+	if err == nil {
+		return &csipb.NodePublishVolumeResponse{}, nil
+	}
+	code, message := describe(err)
+	log := n.log.With("volume", volumeID, "repository", attrs.Repository, "revision", attrs.Revision,
+		"namespace", attrs.PodNamespace, "pod", attrs.PodName)
+	if code == codes.Aborted {
+		log.Info("a volume waits for its commit")
+	} else {
+		log.Warn("publishing a volume failed", "code", code.String(), "error", err)
+	}
+	return nil, status.Error(code, message)
+}
+
+// publish finds the repository of a volume, waits for the tree of its commit and mounts it.
+func (n *Node) publish(ctx context.Context, volumeID, target string, attrs VolumeAttributes) error {
 	repo, err := n.repositories.Get(ctx, attrs.Repository)
 	if err != nil {
-		return nil, statusOf(err).Err()
+		return err
 	}
 	if !repo.Spec.AllowsNamespace(attrs.PodNamespace) {
-		return nil, status.Errorf(codes.PermissionDenied, "LFSRepository %q does not allow pods in namespace %q", attrs.Repository, attrs.PodNamespace)
+		return status.Errorf(codes.PermissionDenied, "LFSRepository %q does not allow pods in namespace %q", attrs.Repository, attrs.PodNamespace)
 	}
 	source := store.Repository{
 		GitURL:         repo.Spec.Git.URL,
@@ -127,23 +150,22 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csipb.NodePublishVolu
 	}
 	tree, err := store.TreeOf(source.GitURL, attrs.Revision)
 	if err != nil {
-		return nil, statusOf(err).Err()
+		return err
 	}
 
 	// The reference comes before the fetch: it keeps what the fetch has downloaded while the
 	// kubelet is between two calls.
 	if err := n.store.AddReference(volumeID, tree); err != nil {
-		return nil, statusOf(err).Err()
+		return err
 	}
 	if err := n.mountTree(ctx, source, attrs.Revision, target); err != nil {
-		st := statusOf(err)
-		if !volumeStays(st.Code()) {
+		if code, _ := describe(err); !volumeStays(code) {
 			// The kubelet will not call NodeUnpublishVolume for this volume.
 			n.forget(volumeID)
 		}
-		return nil, st.Err()
+		return err
 	}
-	return &csipb.NodePublishVolumeResponse{}, nil
+	return nil
 }
 
 // checkVolume checks the two fields that name a volume in a publish and in an unpublish call.
@@ -214,7 +236,7 @@ func (n *Node) claim(volumeID string) (release func(), ok bool) {
 // call for the volume.
 func (n *Node) forget(volumeID string) {
 	if err := n.store.RemoveReference(volumeID); err != nil {
-		slog.Error("removing the reference of a volume", "volume", volumeID, "error", err)
+		n.log.Error("removing the reference of a volume failed", "volume", volumeID, "error", err)
 		return
 	}
 	n.collect()
@@ -225,6 +247,6 @@ func (n *Node) forget(volumeID string) {
 // after the next unpublish and when it is opened.
 func (n *Node) collect() {
 	if err := n.store.Collect(); err != nil {
-		slog.Error("collecting the store", "error", err)
+		n.log.Error("collecting the store failed", "error", err)
 	}
 }
