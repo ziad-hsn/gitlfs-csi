@@ -94,11 +94,8 @@ func (n *Node) NodeGetInfo(context.Context, *csipb.NodeGetInfoRequest) (*csipb.N
 // again and the call joins it. A call for a volume that is already published answers OK.
 func (n *Node) NodePublishVolume(ctx context.Context, req *csipb.NodePublishVolumeRequest) (*csipb.NodePublishVolumeResponse, error) {
 	volumeID, target := req.GetVolumeId(), req.GetTargetPath()
-	if volumeID == "" {
-		return nil, status.Error(codes.InvalidArgument, "volume id is required")
-	}
-	if !filepath.IsAbs(target) {
-		return nil, status.Error(codes.InvalidArgument, "target path must be an absolute path")
+	if err := checkVolume(volumeID, target); err != nil {
+		return nil, err
 	}
 	if err := checkCapability(req.GetVolumeCapability()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -147,6 +144,18 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csipb.NodePublishVolu
 		return nil, st.Err()
 	}
 	return &csipb.NodePublishVolumeResponse{}, nil
+}
+
+// checkVolume checks the two fields that name a volume in a publish and in an unpublish call.
+// The error is a gRPC status.
+func checkVolume(volumeID, target string) error {
+	if volumeID == "" {
+		return status.Error(codes.InvalidArgument, "volume id is required")
+	}
+	if !filepath.IsAbs(target) {
+		return status.Error(codes.InvalidArgument, "target path must be an absolute path")
+	}
+	return nil
 }
 
 // checkCapability accepts what the driver can provide: a mounted directory tree.
@@ -202,12 +211,19 @@ func (n *Node) claim(volumeID string) (release func(), ok bool) {
 
 // forget drops a volume's reference and removes what only that volume kept in the store. A
 // failure does not change the answer of the call: the reference is dropped again by the next
-// call for the volume, and the store collects when it is opened.
+// call for the volume.
 func (n *Node) forget(volumeID string) {
 	if err := n.store.RemoveReference(volumeID); err != nil {
 		slog.Error("removing the reference of a volume", "volume", volumeID, "error", err)
 		return
 	}
+	n.collect()
+}
+
+// collect removes what no volume uses any more from the store. A failure is logged and does not
+// fail the call it happens in: the volume is gone either way, and the store collects again
+// after the next unpublish and when it is opened.
+func (n *Node) collect() {
 	if err := n.store.Collect(); err != nil {
 		slog.Error("collecting the store", "error", err)
 	}

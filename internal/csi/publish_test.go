@@ -139,6 +139,17 @@ func TestNodePublishVolumeWhileFetching(t *testing.T) {
 	if entries := listing(t, target); len(entries) == 0 {
 		t.Fatal("the volume is empty")
 	}
+
+	// The volume was the only one that used the tree, so unpublishing it empties the store.
+	if _, err := patient.NodeUnpublishVolume(testCtx(t), unpublishRequest("volume-1", target)); err != nil {
+		t.Fatal(err)
+	}
+	gone(t, root, "volume-1", target)
+	for _, dir := range []string{"trees", "objects/sha256", "refs", "tmp/objects", "tmp/trees"} {
+		if left := listing(t, filepath.Join(root, dir)); len(left) != 0 {
+			t.Fatalf("%s is not empty after the last volume: %v", dir, left)
+		}
+	}
 }
 
 // Two calls for one volume do not run at the same time.
