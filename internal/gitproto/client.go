@@ -13,8 +13,6 @@ import (
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
-const userAgent = "lfs-csi-driver"
-
 // Client talks to one Git repository over smart HTTP. It holds no state beyond its configuration
 // and is safe for concurrent use.
 type Client struct {
@@ -54,7 +52,7 @@ func NewClient(rawURL string, creds transport.Credentials, opts ...Option) (*Cli
 		o(c)
 	}
 	if c.http == nil {
-		c.http = transport.NewHTTPClient(refuseRedirect)
+		c.http = transport.NewHTTPClient(transport.RefuseRedirect)
 	}
 	if c.http.Timeout != 0 {
 		return nil, errors.New("HTTP client must not set a total Timeout; use WithResponseTimeout and WithActivityTimeout")
@@ -68,13 +66,6 @@ func NewClient(rawURL string, creds transport.Credentials, opts ...Option) (*Cli
 	return c, nil
 }
 
-// refuseRedirect fails a redirect and names its target. Credentials are sent with the first
-// request, so a redirect could carry them somewhere unintended; the caller configures the exact
-// repository URL instead.
-func refuseRedirect(req *http.Request, _ []*http.Request) error {
-	return fmt.Errorf("server redirected to %s://%s%s; redirects are not followed, configure the final URL", req.URL.Scheme, req.URL.Host, req.URL.Path)
-}
-
 // do sends a request and returns the response body if the status is 200 and the Content-Type
 // matches wantType. Any other outcome is an error and the body is already closed.
 func (c *Client) do(ctx context.Context, op, method, path, wantType string, extra http.Header, body []byte) (io.ReadCloser, error) {
@@ -86,7 +77,7 @@ func (c *Client) do(ctx context.Context, op, method, path, wantType string, extr
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, transport.WithoutURL(err))
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", transport.UserAgent)
 	req.Header.Set("Git-Protocol", "version=2")
 	for k, v := range extra {
 		req.Header[k] = v
@@ -100,18 +91,9 @@ func (c *Client) do(ctx context.Context, op, method, path, wantType string, extr
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		herr := &HTTPError{
-			Op:         op,
-			StatusCode: resp.StatusCode,
-			Status:     resp.Status,
-			Body:       transport.Printable(snippet, 256),
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			herr.Challenge = transport.Printable([]byte(resp.Header.Get("WWW-Authenticate")), 200)
-		}
+		serr := transport.StatusErrorFrom(op, resp)
 		resp.Body.Close()
-		return nil, herr
+		return nil, serr
 	}
 	if got := mediaType(resp.Header.Get("Content-Type")); got != wantType {
 		resp.Body.Close()

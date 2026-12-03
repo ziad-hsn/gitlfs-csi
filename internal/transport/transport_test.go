@@ -3,6 +3,8 @@ package transport
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -75,6 +77,56 @@ func TestTimeoutsValidate(t *testing.T) {
 		if bad.Validate() == nil {
 			t.Errorf("%+v accepted", bad)
 		}
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for value, want := range map[string]time.Duration{
+		"":                              0,
+		"0":                             0,
+		"120":                           2 * time.Minute,
+		"-5":                            0,
+		"soon":                          0,
+		"1.5":                           0,
+		"Fri, 02 Jan 2026 03:05:05 GMT": time.Minute,
+		"Fri, 02 Jan 2026 03:04:05 GMT": 0,
+		"Fri, 02 Jan 2026 02:04:05 GMT": 0,
+	} {
+		if got := retryAfter(value, now); got != want {
+			t.Errorf("retryAfter(%q) = %s, want %s", value, got, want)
+		}
+	}
+}
+
+func TestStatusErrorFrom(t *testing.T) {
+	resp := &http.Response{
+		StatusCode: http.StatusUnauthorized,
+		Status:     "401 Unauthorized",
+		Header: http.Header{
+			"Lfs-Authenticate": {`Basic realm="Git LFS"`},
+			"Www-Authenticate": {`Basic realm="other"`},
+			"Retry-After":      {"7"},
+		},
+		Body: io.NopCloser(strings.NewReader("{\"message\":\"Credentials\x00 needed\"}" + strings.Repeat("x", 1000))),
+	}
+	e := StatusErrorFrom("batch", resp)
+	if e.Op != "batch" || e.StatusCode != http.StatusUnauthorized || e.RetryAfter != 7*time.Second {
+		t.Fatalf("%+v", e)
+	}
+	if e.Challenge != `Basic realm="Git LFS"` {
+		t.Fatalf("challenge %q", e.Challenge)
+	}
+	if len(e.Message) > 256 || !strings.HasPrefix(e.Message, `{"message":"Credentials? needed"}`) {
+		t.Fatalf("message %q", e.Message)
+	}
+	if got := e.Error(); !strings.HasPrefix(got, `batch: server answered 401 Unauthorized (authentication: Basic realm="Git LFS"): {"message"`) {
+		t.Fatalf("error text %q", got)
+	}
+
+	resp = &http.Response{StatusCode: http.StatusNotFound, Status: "404 Not Found", Header: http.Header{"Www-Authenticate": {"Basic"}}, Body: http.NoBody}
+	if e := StatusErrorFrom("fetch", resp); e.Challenge != "" || e.Message != "" || e.Error() != "fetch: server answered 404 Not Found" {
+		t.Fatalf("%+v / %s", e, e.Error())
 	}
 }
 

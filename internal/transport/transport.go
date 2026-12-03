@@ -89,6 +89,16 @@ func BaseURL(raw string) (string, error) {
 	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
+// UserAgent is the User-Agent header of every request.
+const UserAgent = "lfs-csi-driver"
+
+// RefuseRedirect is a redirect policy that fails and names the target. A client that sends
+// credentials with its first request uses it: a redirect could carry them somewhere unintended,
+// so the configured URL has to be the final one.
+func RefuseRedirect(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("server redirected to %s://%s%s; redirects are not followed, configure the final URL", req.URL.Scheme, req.URL.Host, req.URL.Path)
+}
+
 // NewHTTPClient returns a client with the connect and TLS handshake timeouts, no total timeout,
 // and the given redirect policy.
 func NewHTTPClient(checkRedirect func(req *http.Request, via []*http.Request) error) *http.Client {

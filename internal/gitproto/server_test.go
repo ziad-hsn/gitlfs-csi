@@ -42,9 +42,9 @@ func TestDiscoverCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = c.Discover(testCtx(t))
-		var he *HTTPError
+		var he *transport.StatusError
 		if !errors.As(err, &he) || he.StatusCode != http.StatusUnauthorized || he.Challenge == "" {
-			t.Fatalf("want HTTPError 401 with a challenge, got %v", err)
+			t.Fatalf("want status 401 with a challenge, got %v", err)
 		}
 	})
 	t.Run("wrong password is refused and not echoed", func(t *testing.T) {
@@ -55,9 +55,9 @@ func TestDiscoverCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = c.Discover(testCtx(t))
-		var he *HTTPError
+		var he *transport.StatusError
 		if !errors.As(err, &he) || he.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("want HTTPError 401, got %v", err)
+			t.Fatalf("want status 401, got %v", err)
 		}
 		if strings.Contains(err.Error(), creds.Password) {
 			t.Fatal("error echoes the password")
@@ -69,9 +69,9 @@ func TestDiscoverCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = c.Discover(testCtx(t))
-		var he *HTTPError
+		var he *transport.StatusError
 		if !errors.As(err, &he) || (he.StatusCode != http.StatusNotFound && he.StatusCode != http.StatusUnauthorized && he.StatusCode != http.StatusForbidden) {
-			t.Fatalf("want an HTTPError 401/403/404, got %v", err)
+			t.Fatalf("want status 401, 403 or 404, got %v", err)
 		}
 	})
 }
@@ -155,7 +155,7 @@ func TestFetchUnknownCommitFails(t *testing.T) {
 	}
 	t.Logf("server answer: %v", err)
 	var re *RemoteError
-	var he *HTTPError
+	var he *transport.StatusError
 	if !errors.As(err, &re) && !errors.As(err, &he) && !errors.Is(err, ErrProtocol) {
 		t.Fatalf("unexpected error type %T: %v", err, err)
 	}
