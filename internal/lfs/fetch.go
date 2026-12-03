@@ -34,6 +34,10 @@ const (
 
 // Sink is where downloaded objects go.
 type Sink interface {
+	// Lock gives the caller the sole right to download an object and returns the function that
+	// gives it up. A sink that several fetches share uses it so that no two of them write the
+	// same partial file; the one that waited then finds the object with Has.
+	Lock(ctx context.Context, oid string) (unlock func(), err error)
 	// Has reports whether the sink already holds the complete object.
 	Has(oid string) bool
 	// PartialPath returns the path of the file that collects an object's content while it
@@ -78,8 +82,17 @@ func (c *Client) Fetch(ctx context.Context, objects []Object, sink Sink) error {
 
 // fetchObject downloads one object, retrying and renewing its action as needed.
 func (c *Client) fetchObject(ctx context.Context, a Action, sink Sink) error {
+	unlock, err := sink.Lock(ctx, a.OID)
+	if err != nil {
+		return fmt.Errorf("LFS object %s: %w", a.OID, err)
+	}
+	defer unlock()
+	if sink.Has(a.OID) {
+		// Another fetch downloaded it while this one waited for the lock.
+		return nil
+	}
 	partial := sink.PartialPath(a.OID)
-	err := c.retry(ctx, func() error {
+	err = c.retry(ctx, func() error {
 		if c.expired(a) {
 			renewed, err := c.Batch(ctx, []Object{a.Object})
 			if err != nil {

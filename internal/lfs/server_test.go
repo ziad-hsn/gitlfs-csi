@@ -171,6 +171,9 @@ func isObject(r request) bool { return r.method == http.MethodGet }
 // dirSink keeps partial files and finished objects in one directory.
 type dirSink struct{ dir string }
 
+// Each test has its own directory, so there is nobody to keep out.
+func (s dirSink) Lock(context.Context, string) (func(), error) { return func() {}, nil }
+
 func (s dirSink) Has(oid string) bool {
 	_, err := os.Stat(filepath.Join(s.dir, oid))
 	return err == nil
