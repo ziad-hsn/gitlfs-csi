@@ -14,7 +14,7 @@ Under development. The driver does not mount volumes yet.
 ```sh
 make build
 make lint
-go test ./internal/csi ./internal/repository ./internal/transport
+go test ./internal/csi ./internal/transport
 ```
 
 The CRD in `deploy/crd` and the DeepCopy methods are generated from
@@ -40,7 +40,9 @@ It must list at least one file stored in LFS and one stored in Git. The reposito
 private and have a `main` branch. The commit needs at least two LFS objects; the tests download
 the two smallest.
 
+The tests in `internal/repository` start a real API server from the binaries that
+`KUBEBUILDER_ASSETS` points to. `make test` downloads them with `setup-envtest` and runs every
+test.
+
 `TestFetchEveryObject` and `TestEnsureTheWholeCommit` download every LFS object of the commit.
 They run only when `LFSCSI_TEST_ALL_OBJECTS_DIR` names a directory with room for them.
-
-`make test` runs every test.

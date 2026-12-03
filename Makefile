@@ -1,13 +1,15 @@
 GO ?= go
 CONTROLLER_GEN ?= $(GO) run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
+ENVTEST ?= $(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
 
 .PHONY: build test lint generate manifests
 
 build:
 	$(GO) build -o bin/lfs-csi-driver ./cmd/lfs-csi-driver
 
+# The tests of internal/repository start an API server from the binaries setup-envtest downloads.
 test:
-	$(GO) test ./...
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use --bin-dir $(CURDIR)/bin/envtest -p path)" $(GO) test ./...
 
 lint:
 	golangci-lint run

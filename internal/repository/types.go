@@ -12,6 +12,8 @@ package repository
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // LFSRepository names a Git repository and its Git LFS server that pods may mount at a pinned
@@ -108,4 +110,15 @@ type Status struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// GroupVersion is the API group and version of the LFSRepository resource.
+var GroupVersion = schema.GroupVersion{Group: "lfs.csi.example.org", Version: "v1alpha1"}
+
+// AddToScheme registers the LFSRepository types with a scheme, so that a client can decode
+// them.
+func AddToScheme(s *runtime.Scheme) error {
+	s.AddKnownTypes(GroupVersion, &LFSRepository{}, &LFSRepositoryList{})
+	metav1.AddToGroupVersion(s, GroupVersion)
+	return nil
 }
