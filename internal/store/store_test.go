@@ -1,0 +1,163 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var (
+	testOID    = strings.Repeat("a", 64)
+	testCommit = strings.Repeat("1", 40)
+)
+
+func openStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestOpen(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "a", "store")
+	s, err := Open(root + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"objects/sha256", "trees", "refs", "tmp/objects", "tmp/trees"} {
+		if info, err := os.Stat(filepath.Join(root, dir)); err != nil || !info.IsDir() {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+	if s.root != root {
+		t.Errorf("root %q", s.root)
+	}
+	// Opening an existing store keeps what is in it.
+	marker := filepath.Join(root, "refs", "marker")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenRejects(t *testing.T) {
+	if _, err := Open("relative/store"); err == nil {
+		t.Error("relative path accepted")
+	}
+	t.Run("a file where a directory belongs", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "trees"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(root); err == nil {
+			t.Fatal("accepted")
+		}
+	})
+	t.Run("a symlink where a directory belongs", func(t *testing.T) {
+		root, elsewhere := t.TempDir(), t.TempDir()
+		if err := os.Symlink(elsewhere, filepath.Join(root, "refs")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(root); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("a store that cannot be written", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes to read-only directories")
+		}
+		root := t.TempDir()
+		if _, err := Open(root); err != nil {
+			t.Fatal(err)
+		}
+		tmp := filepath.Join(root, "tmp", "objects")
+		if err := os.Chmod(tmp, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			// Without this the test's own cleanup cannot remove the directory.
+			if err := os.Chmod(tmp, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := Open(root); err == nil || !strings.Contains(err.Error(), "not writable") {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
+
+func TestRepositoryIDAndTreePath(t *testing.T) {
+	s := openStore(t)
+	a, b := RepositoryID("https://git.example.test/team/models.git"), RepositoryID("https://git.example.test/team/other.git")
+	if len(a) != 64 || a == b || a != RepositoryID("https://git.example.test/team/models.git") {
+		t.Fatalf("%q %q", a, b)
+	}
+	path, err := s.TreePath(Tree{Repository: a, Commit: testCommit})
+	if err != nil || path != filepath.Join(s.root, "trees", a, testCommit) {
+		t.Fatalf("%q, %v", path, err)
+	}
+	for name, tree := range map[string]Tree{
+		"repository is a URL":      {Repository: "https://git.example.test/x.git", Commit: testCommit},
+		"repository walks upwards": {Repository: "../" + a[3:], Commit: testCommit},
+		"repository empty":         {Commit: testCommit},
+		"commit is a branch":       {Repository: a, Commit: "main"},
+		"commit abbreviated":       {Repository: a, Commit: testCommit[:12]},
+		"commit upper case":        {Repository: a, Commit: strings.Repeat("A", 40)},
+		"commit walks upwards":     {Repository: a, Commit: "../../" + testCommit[6:]},
+	} {
+		if path, err := s.TreePath(tree); err == nil {
+			t.Errorf("%s: accepted as %q", name, path)
+		}
+	}
+}
+
+func TestObjects(t *testing.T) {
+	s := openStore(t)
+	objects := s.Objects()
+	if objects.Has(testOID) {
+		t.Fatal("empty store has the object")
+	}
+	partial := objects.PartialPath(testOID)
+	if filepath.Dir(partial) != filepath.Join(s.root, "tmp", "objects") {
+		t.Fatalf("partial path %q", partial)
+	}
+	if err := objects.Complete(testOID); err == nil {
+		t.Fatal("completing an object that was never downloaded succeeded")
+	}
+	if err := os.WriteFile(partial, []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if objects.Has(testOID) {
+		t.Fatal("a partial file counts as the object")
+	}
+	if err := objects.Complete(testOID); err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(s.root, "objects", "sha256", "aa", testOID)
+	info, err := os.Stat(final)
+	if err != nil || info.Mode().Perm() != 0o444 || info.Size() != 7 {
+		t.Fatalf("%v, %v", info, err)
+	}
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Fatalf("partial file is still there: %v", err)
+	}
+	if !objects.Has(testOID) {
+		t.Fatal("stored object is not reported")
+	}
+	for _, bad := range []string{"", "abc", strings.Repeat("A", 64), "../" + testOID[3:]} {
+		if objects.Has(bad) {
+			t.Errorf("Has(%q) is true", bad)
+		}
+		if err := objects.Complete(bad); err == nil {
+			t.Errorf("Complete(%q) succeeded", bad)
+		}
+	}
+}
