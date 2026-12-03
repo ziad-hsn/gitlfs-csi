@@ -341,6 +341,58 @@ func TestFetchAsksAboutObjectsItAlreadyHas(t *testing.T) {
 	}
 }
 
+// cancelOnComplete is a dirSink that ends a context when the first object is complete.
+type cancelOnComplete struct {
+	dirSink
+	cancel context.CancelFunc
+}
+
+func (s cancelOnComplete) Complete(oid string) error {
+	defer s.cancel()
+	return s.dirSink.Complete(oid)
+}
+
+// Once its context has ended a fetch sends nothing and creates nothing.
+func TestFetchStopsWhenItsContextEnds(t *testing.T) {
+	objects := testObjects(t)[:4]
+	names := func(dir string) []string {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+
+	t.Run("ended before the fetch", func(t *testing.T) {
+		sink := dirSink{t.TempDir()}
+		c := testClient(t)
+		requests := watch(c)
+		ctx, cancel := context.WithCancel(testCtx(t))
+		cancel()
+		if err := c.Fetch(ctx, objects, sink); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v", err)
+		}
+		if got := names(sink.dir); len(got) != 0 || requests.count(isBatch)+requests.count(isObject) != 0 {
+			t.Fatalf("files %q, %d requests; want neither", got, requests.count(isBatch)+requests.count(isObject))
+		}
+	})
+	t.Run("ended after the first object", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(testCtx(t))
+		sink := cancelOnComplete{dirSink{t.TempDir()}, cancel}
+		c := testClient(t, lfs.WithConcurrency(1))
+		if err := c.Fetch(ctx, objects, sink); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v", err)
+		}
+		if got := names(sink.dir); len(got) != 1 || got[0] != objects[0].OID {
+			t.Fatalf("%d files in the sink, want only the first object", len(got))
+		}
+	})
+}
+
 // A partial file is continued with a Range request, and the result is the whole object.
 func TestFetchResumes(t *testing.T) {
 	o := testObjects(t)[0]

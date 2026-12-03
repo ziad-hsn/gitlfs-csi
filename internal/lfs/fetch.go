@@ -69,15 +69,23 @@ func (c *Client) Fetch(ctx context.Context, objects []Object, sink Sink) error {
 	if err != nil {
 		return err
 	}
-	g, ctx := errgroup.WithContext(ctx)
+	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(c.concurrency)
 	for _, a := range actions {
+		if gctx.Err() != nil {
+			// A download failed or the caller gave up; start no more.
+			break
+		}
 		if sink.Has(a.OID) {
 			continue
 		}
-		g.Go(func() error { return c.fetchObject(ctx, a, sink) })
+		g.Go(func() error { return c.fetchObject(gctx, a, sink) })
 	}
-	return g.Wait()
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	// Nil unless the caller's context ended before every object was started.
+	return context.Cause(ctx)
 }
 
 // fetchObject downloads one object, retrying and renewing its action as needed.
@@ -129,6 +137,9 @@ func (e retryNow) Unwrap() error { return e.error }
 // retry calls try until it succeeds, fails for good, or has been called c.attempts times.
 func (c *Client) retry(ctx context.Context, try func() error) error {
 	for attempt := 1; ; attempt++ {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
 		err := try()
 		if err == nil {
 			return nil
