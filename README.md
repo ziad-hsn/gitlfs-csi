@@ -14,14 +14,14 @@ Under development. The driver does not mount volumes yet.
 ```sh
 make build
 make lint
-go test ./internal/csi ./internal/lfs ./internal/repository
+go test ./internal/csi ./internal/repository ./internal/transport
 ```
 
 The CRD in `deploy/crd` and the DeepCopy methods are generated from
 `internal/repository/types.go`. After changing that file, run `make generate manifests`.
 
-The tests in `internal/gitproto` and `internal/lfs` talk to a Git server and an LFS server. They
-fail without these variables:
+The tests in `internal/gitproto`, `internal/lfs` and `internal/store` talk to a Git server and an
+LFS server. They fail without these variables:
 
 | Variable | Meaning |
 |---|---|

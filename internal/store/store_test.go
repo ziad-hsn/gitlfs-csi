@@ -36,16 +36,19 @@ func TestOpen(t *testing.T) {
 	if s.root != root {
 		t.Errorf("root %q", s.root)
 	}
-	// Opening an existing store keeps what is in it.
-	marker := filepath.Join(root, "refs", "marker")
-	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+	// Opening an existing store keeps its references.
+	tree := Tree{Repository: RepositoryID("https://git.example.test/team/models.git"), Commit: testCommit}
+	if err := s.AddReference("volume", tree); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(root); err != nil {
+	s.Close()
+	again, err := Open(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatal(err)
+	defer again.Close()
+	if got, err := again.referenced(); err != nil || len(got) != 1 {
+		t.Fatalf("%v, %v", got, err)
 	}
 }
 

@@ -103,6 +103,11 @@ func Open(root string) (*Store, error) {
 	if err := s.CheckWritable(); err != nil {
 		return nil, err
 	}
+	// The store keeps no state outside its directory. What an earlier process left half done is
+	// sorted out here: half-built trees go, and downloads stay if a volume still waits for them.
+	if err := s.Collect(); err != nil {
+		return nil, err
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s, nil
 }
@@ -116,6 +121,9 @@ func (s *Store) Close() {
 
 // CheckWritable creates and removes a file in the store.
 func (s *Store) CheckWritable() error {
+	// Collect empties the directory the file is created in.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	f, err := os.CreateTemp(filepath.Join(s.root, tmpObjectsDir), "probe-")
 	if err != nil {
 		return fmt.Errorf("store is not writable: %w", err)
@@ -136,8 +144,11 @@ type Tree struct {
 }
 
 // RepositoryID returns the name a repository has in the store: the SHA-256 of its Git URL.
-func RepositoryID(gitURL string) string {
-	sum := sha256.Sum256([]byte(gitURL))
+func RepositoryID(gitURL string) string { return digest(gitURL) }
+
+// digest returns the SHA-256 of s in hex, a name that is safe as a path component.
+func digest(s string) string {
+	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
 
