@@ -20,7 +20,8 @@ go test ./internal/csi ./internal/lfs ./internal/repository
 The CRD in `deploy/crd` and the DeepCopy methods are generated from
 `internal/repository/types.go`. After changing that file, run `make generate manifests`.
 
-The tests in `internal/gitproto` talk to a Git server. They fail without these variables:
+The tests in `internal/gitproto` and `internal/lfs` talk to a Git server and an LFS server. They
+fail without these variables:
 
 | Variable | Meaning |
 |---|---|
@@ -30,9 +31,13 @@ The tests in `internal/gitproto` talk to a Git server. They fail without these v
 | `LFSCSI_TEST_COMMIT` | Commit whose tree contains the manifest |
 | `LFSCSI_TEST_MANIFEST` | Path of the manifest in that tree |
 | `LFSCSI_TEST_NON_TIP_COMMITS` | Comma-separated commits that have a parent and that no branch or tag points at |
+| `LFSCSI_TEST_LFS_URL` | URL of the LFS API the repository uses |
+| `LFSCSI_TEST_LFS_USERNAME` | Basic-auth user name for the LFS server |
+| `LFSCSI_TEST_LFS_PASSWORD` | Basic-auth password or access token for the LFS server |
 
 The manifest is the output of `sha256sum` run in its own directory over every other file there.
 It must list at least one file stored in LFS and one stored in Git. The repository must be
-private and have a `main` branch.
+private and have a `main` branch. The commit needs at least two LFS objects; the tests download
+the two smallest.
 
 `make test` runs every test.
