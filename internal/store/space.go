@@ -43,7 +43,7 @@ func (s *Store) spaceNeeded(snap *gitproto.Snapshot, blockSize int64) int64 {
 			need += blocks(e.Size)
 		default:
 			if e.Executable {
-				// Written as a copy, see buildTree.
+				// Written as a copy, see treeBuild.link.
 				need += blocks(e.Pointer.Size)
 			}
 			oid := e.Pointer.OID

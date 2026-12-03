@@ -23,7 +23,7 @@ func builtTree(t *testing.T, s *Store, contents ...string) Tree {
 	files = append(files, gittest.File{Path: "plain.txt", Data: []byte(strings.Join(contents, ","))})
 	snap := snapshot(t, files)
 	tree := treeOf(snap)
-	if err := s.buildTree(tree, snap); err != nil {
+	if err := buildTree(s, tree, snap); err != nil {
 		t.Fatal(err)
 	}
 	return tree

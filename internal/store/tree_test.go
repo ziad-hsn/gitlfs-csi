@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto"
 	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto/gittest"
@@ -116,7 +118,7 @@ func TestBuildTree(t *testing.T) {
 		{Path: "latest", Data: []byte("models/a"), Mode: gittest.Symlink},
 	})
 	tree := treeOf(snap)
-	if err := s.buildTree(tree, snap); err != nil {
+	if err := buildTree(s, tree, snap); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := s.TreePath(tree)
@@ -155,13 +157,66 @@ func TestBuildTree(t *testing.T) {
 		t.Fatalf("%d entries left in tmp/trees", len(left))
 	}
 
-	// Building it again changes nothing.
-	if err := s.buildTree(tree, snap); err != nil {
-		t.Fatal(err)
+	// A tree that exists is not built again.
+	if err := buildTree(s, tree, snap); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("second build: %v", err)
 	}
 	if got := listing(t, dir); !slices.Equal(got, want) || links(t, object) != 3 {
 		t.Fatal("the second build changed the tree")
 	}
+}
+
+// The build keeps nothing of the snapshot, so a fetch can drop it before the LFS download.
+func TestStartTreeKeepsNothingOfTheSnapshot(t *testing.T) {
+	s := openStore(t)
+	weights := []byte("weights of the model")
+	putObject(t, s, weights)
+	weightsPointer, _ := pointer(weights)
+	snap := snapshot(t, []gittest.File{
+		{Path: "models/weights.bin", Data: weightsPointer},
+		{Path: "models/config.json", Data: []byte("{}\n")},
+	})
+	tree := treeOf(snap)
+	freed := make(chan struct{})
+	// The entries hold the files' contents; nothing else in the snapshot does.
+	runtime.AddCleanup(&snap.Entries[0], func(done chan struct{}) { close(done) }, freed)
+
+	build, err := s.startTree(tree, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap = nil
+	deadline := time.After(20 * time.Second)
+	for waiting := true; waiting; {
+		runtime.GC()
+		select {
+		case <-freed:
+			waiting = false
+		case <-deadline:
+			t.Fatal("the snapshot is still reachable while the build waits for its objects")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := build.finish(); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := s.TreePath(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`models/ 755`, `models/config.json 444 "{}\n"`, `models/weights.bin 444 "weights of the model"`}
+	if got := listing(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("tree:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// buildTree builds a tree in one go: both steps of a fetch without the download between them.
+func buildTree(s *Store, tree Tree, snap *gitproto.Snapshot) error {
+	build, err := s.startTree(tree, snap)
+	if err != nil {
+		return err
+	}
+	return build.finish()
 }
 
 func TestBuildTreeFailsAsAWhole(t *testing.T) {
@@ -175,7 +230,7 @@ func TestBuildTreeFailsAsAWhole(t *testing.T) {
 	}
 	check := func(t *testing.T, s *Store, snap *gitproto.Snapshot, wantInError ...string) {
 		t.Helper()
-		err := s.buildTree(treeOf(snap), snap)
+		err := buildTree(s, treeOf(snap), snap)
 		if err == nil {
 			t.Fatal("the tree was built")
 		}
@@ -214,7 +269,7 @@ func TestBuildTreeFailsAsAWhole(t *testing.T) {
 	t.Run("the snapshot is of another commit", func(t *testing.T) {
 		s := openStore(t)
 		snap := snapshot(t, files[2:])
-		err := s.buildTree(Tree{Repository: treeOf(snap).Repository, Commit: testCommit}, snap)
+		err := buildTree(s, Tree{Repository: treeOf(snap).Repository, Commit: testCommit}, snap)
 		if err == nil || !strings.Contains(err.Error(), "snapshot is of commit") {
 			t.Fatalf("got %v", err)
 		}

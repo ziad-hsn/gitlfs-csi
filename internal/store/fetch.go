@@ -99,33 +99,12 @@ func (s *Store) forget(tree Tree, j *job) {
 // fetch brings one tree into the store: the commit's tree from the Git server, the LFS objects
 // it points to from the LFS server, and the tree directory built from both.
 func (s *Store) fetch(ctx context.Context, tree Tree, repo Repository) error {
-	git, err := gitproto.NewClient(repo.GitURL, repo.GitCredentials, s.gitOptions...)
+	build, objects, endpoint, err := s.fetchGit(ctx, tree, repo)
 	if err != nil {
 		return err
 	}
-	caps, err := git.Discover(ctx)
-	if err != nil {
-		return err
-	}
-	snap, err := git.FetchSnapshot(ctx, caps, tree.Commit, s.limits)
-	if err != nil {
-		return err
-	}
-	if err := s.checkSpace(snap); err != nil {
-		return err
-	}
-	if objects := lfsObjects(snap); len(objects) > 0 {
-		config, found, err := snap.PlainFile(lfs.ConfigFile, lfs.MaxConfigFileSize)
-		if err != nil {
-			return err
-		}
-		if !found {
-			config = nil
-		}
-		endpoint, err := lfs.ResolveEndpoint(repo.LFSURL, config, repo.GitURL)
-		if err != nil {
-			return err
-		}
+	defer build.discard()
+	if len(objects) > 0 {
 		client, err := lfs.NewClient(endpoint, repo.LFSCredentials, s.lfsOptions...)
 		if err != nil {
 			return err
@@ -134,7 +113,48 @@ func (s *Store) fetch(ctx context.Context, tree Tree, repo Repository) error {
 			return err
 		}
 	}
-	return s.buildTree(tree, snap)
+	return build.finish()
+}
+
+// fetchGit fetches the commit's tree and writes what Git itself stores into a tree build. It
+// returns the build, the LFS objects the tree still needs and the endpoint to get them from.
+// The snapshot lives only in this function: it holds every file of the commit in memory, and
+// the LFS download that follows can take long.
+func (s *Store) fetchGit(ctx context.Context, tree Tree, repo Repository) (*treeBuild, []lfs.Object, string, error) {
+	git, err := gitproto.NewClient(repo.GitURL, repo.GitCredentials, s.gitOptions...)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	caps, err := git.Discover(ctx)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	snap, err := git.FetchSnapshot(ctx, caps, tree.Commit, s.limits)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if err := s.checkSpace(snap); err != nil {
+		return nil, nil, "", err
+	}
+	objects := lfsObjects(snap)
+	var endpoint string
+	if len(objects) > 0 {
+		config, found, err := snap.PlainFile(lfs.ConfigFile, lfs.MaxConfigFileSize)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if !found {
+			config = nil
+		}
+		if endpoint, err = lfs.ResolveEndpoint(repo.LFSURL, config, repo.GitURL); err != nil {
+			return nil, nil, "", err
+		}
+	}
+	build, err := s.startTree(tree, snap)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return build, objects, endpoint, nil
 }
 
 // lfsObjects returns the LFS objects a snapshot points to, each once.
