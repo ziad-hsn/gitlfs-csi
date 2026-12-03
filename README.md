@@ -40,7 +40,7 @@ It must list at least one file stored in LFS and one stored in Git. The reposito
 private and have a `main` branch. The commit needs at least two LFS objects; the tests download
 the two smallest.
 
-`TestFetchEveryObject` downloads every LFS object of the commit and runs only when
-`LFSCSI_TEST_ALL_OBJECTS_DIR` names a directory with room for them.
+`TestFetchEveryObject` and `TestEnsureTheWholeCommit` download every LFS object of the commit.
+They run only when `LFSCSI_TEST_ALL_OBJECTS_DIR` names a directory with room for them.
 
 `make test` runs every test.

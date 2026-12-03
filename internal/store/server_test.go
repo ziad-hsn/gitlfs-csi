@@ -2,15 +2,23 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto"
+	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
@@ -191,5 +199,189 @@ func TestEnsureReportsAFailedFetch(t *testing.T) {
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("a tree exists for the unknown commit: %v", err)
+	}
+}
+
+// storedObjects maps each stored object to its inode number and modification time, which
+// change if the object is downloaded again.
+func storedObjects(t *testing.T, s *Store) map[string]string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(s.root, "objects", "sha256", "*", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := map[string]string{}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		objects[filepath.Base(path)] = fmt.Sprintf("%d %s", info.Sys().(*syscall.Stat_t).Ino, info.ModTime())
+	}
+	return objects
+}
+
+// largestPartial returns the size of the largest partial download in the store.
+func largestPartial(t *testing.T, s *Store) int64 {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(s.root, "tmp", "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var largest int64
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && info.Size() > largest {
+			largest = info.Size()
+		}
+	}
+	return largest
+}
+
+// checkManifest compares the files of a tree with the sha256sum manifest in it, in both
+// directions, and returns the number of files and their total size.
+func checkManifest(t *testing.T, tree, manifest string) (files int, size int64) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(manifest)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(filepath.Join(tree, filepath.FromSlash(manifest)))
+	listed := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		sum, rel, ok := strings.Cut(line, "  ")
+		if !ok {
+			t.Fatalf("malformed manifest line %q", line)
+		}
+		listed[rel] = true
+		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Errorf("%s is in the manifest: %v", rel, err)
+			continue
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			t.Errorf("%s: %v", rel, err)
+			continue
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != sum {
+			t.Errorf("%s has sha256 %s, the manifest says %s", rel, got[:8], sum[:8])
+		}
+		files++
+		size += n
+	}
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		if rel = filepath.ToSlash(rel); !listed[rel] && filepath.Join(dir, rel) != filepath.Join(tree, filepath.FromSlash(manifest)) {
+			t.Errorf("%s is in the tree but not in the manifest", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files, size
+}
+
+// TestEnsureTheWholeCommit fetches the test commit with all its LFS objects through the store.
+// Two volumes ask for the tree, the store is closed in the middle of the download, and a new
+// one on the same directory finishes it. The objects need room, so the test runs only when
+// LFSCSI_TEST_ALL_OBJECTS_DIR names a directory to work in; it removes what it wrote.
+func TestEnsureTheWholeCommit(t *testing.T) {
+	parent := os.Getenv("LFSCSI_TEST_ALL_OBJECTS_DIR")
+	if parent == "" {
+		t.Skip("LFSCSI_TEST_ALL_OBJECTS_DIR is not set")
+	}
+	root, err := os.MkdirTemp(parent, "store-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	repo, commit, manifest := testRepository(t), mustEnv(t, "LFSCSI_TEST_COMMIT"), mustEnv(t, "LFSCSI_TEST_MANIFEST")
+	gitURL, err := transport.BaseURL(repo.GitURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := Tree{Repository: RepositoryID(gitURL), Commit: commit}
+
+	// The first store: two volumes want the tree and stop waiting; the fetch goes on until the
+	// store is closed in the middle of the download.
+	first, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.lfsOptions = []lfs.Option{lfs.WithConcurrency(2)}
+	firstRequests := watchGit(first)
+	mustAdd(t, first, "volume-a", tree)
+	mustAdd(t, first, "volume-b", tree)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if _, err := first.Ensure(ctx, repo, commit); !errors.Is(err, ErrFetching) {
+				t.Errorf("want ErrFetching for a caller that waits 20 s, got %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := firstRequests.count(); got != 1 {
+		t.Fatalf("%d fetch requests for two callers, want 1", got)
+	}
+	deadline := time.Now().Add(30 * time.Minute)
+	for len(storedObjects(t, first)) == 0 || largestPartial(t, first) < 32<<20 {
+		if time.Now().After(deadline) {
+			t.Fatal("no object and no sizeable partial download after 30 minutes")
+		}
+		time.Sleep(time.Second)
+	}
+	first.Close()
+	before, partial := storedObjects(t, first), largestPartial(t, first)
+	if _, err := os.Lstat(filepath.Join(root, "trees", tree.Repository, commit)); !os.IsNotExist(err) {
+		t.Fatalf("the tree exists after the interrupted fetch: %v", err)
+	}
+
+	// The second store continues: nothing that was complete is downloaded again.
+	second, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	second.lfsOptions = []lfs.Option{lfs.WithConcurrency(2)}
+	secondRequests := watchGit(second)
+	if kept := storedObjects(t, second); len(kept) != len(before) || largestPartial(t, second) != partial {
+		t.Fatalf("opening the store changed the downloads: %d objects before, %d after", len(before), len(kept))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+	start := time.Now()
+	path, err := second.Ensure(ctx, repo, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	after := storedObjects(t, second)
+	for oid, state := range before {
+		if after[oid] != state {
+			t.Errorf("object %s was downloaded again", oid[:8])
+		}
+	}
+	if got := secondRequests.count(); got != 1 {
+		t.Fatalf("%d fetch requests in the second store, want 1", got)
+	}
+	files, size := checkManifest(t, path, manifest)
+	t.Logf("closed with %d objects complete and a partial download of %d bytes; the second store finished %d objects in %s; %d files of %d bytes match the manifest",
+		len(before), partial, len(after), elapsed.Round(time.Second), files, size)
+
+	// With both volumes gone, nothing is left.
+	mustRemove(t, second, "volume-a")
+	mustRemove(t, second, "volume-b")
+	collect(t, second)
+	if objects, trees, tmpObjects, tmpTrees := contents(t, second); len(objects)+len(trees)+len(tmpObjects)+len(tmpTrees) != 0 {
+		t.Fatalf("after the last volume: %d objects, %d trees, %d partial downloads, %d builds", len(objects), len(trees), len(tmpObjects), len(tmpTrees))
 	}
 }
