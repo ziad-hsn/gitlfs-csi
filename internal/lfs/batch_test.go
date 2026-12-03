@@ -26,8 +26,10 @@ func TestNewClient(t *testing.T) {
 	if err != nil || c.endpoint != "https://lfs.example.test/repo/info/lfs" || c.batchSize != DefaultBatchSize {
 		t.Fatalf("%+v, %v", c, err)
 	}
-	if _, err := NewClient("https://lfs.example.test/x", transport.Credentials{}, WithBatchSize(0)); err == nil {
-		t.Error("batch size 0 accepted")
+	for name, opt := range map[string]Option{"batch size": WithBatchSize(0), "concurrency": WithConcurrency(0), "attempts": WithAttempts(0)} {
+		if _, err := NewClient("https://lfs.example.test/x", transport.Credentials{}, opt); err == nil {
+			t.Errorf("%s 0 accepted", name)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/git-lfs/pktline v0.0.0-20230103162542-ca444d533ef1
 	github.com/go-git/go-git/v5 v5.19.4
+	golang.org/x/sync v0.25.0
 	k8s.io/apimachinery v0.37.3
 )
 

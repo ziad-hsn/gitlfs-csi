@@ -29,11 +29,13 @@ type Client struct {
 	origin string
 	creds  transport.Credentials
 	// api sends batch requests and refuses redirects; objects downloads and follows them.
-	api       *http.Client
-	objects   *http.Client
-	timeouts  transport.Timeouts
-	batchSize int
-	now       func() time.Time
+	api         *http.Client
+	objects     *http.Client
+	timeouts    transport.Timeouts
+	batchSize   int
+	concurrency int
+	attempts    int
+	now         func() time.Time
 }
 
 // Option configures a Client.
@@ -41,6 +43,12 @@ type Option func(*Client)
 
 // WithBatchSize sets how many objects one batch request carries.
 func WithBatchSize(n int) Option { return func(c *Client) { c.batchSize = n } }
+
+// WithConcurrency sets how many objects Fetch downloads at the same time.
+func WithConcurrency(n int) Option { return func(c *Client) { c.concurrency = n } }
+
+// WithAttempts sets how many times Fetch tries one object or one batch request.
+func WithAttempts(n int) Option { return func(c *Client) { c.attempts = n } }
 
 // NewClient validates the endpoint and returns a client for it. The endpoint is the URL of the
 // LFS API, the one ResolveEndpoint returns; requests to it carry creds and do not follow
@@ -55,20 +63,22 @@ func NewClient(endpoint string, creds transport.Credentials, opts ...Option) (*C
 		return nil, fmt.Errorf("invalid LFS URL: %w", transport.WithoutURL(err))
 	}
 	c := &Client{
-		endpoint:  base,
-		origin:    origin(u),
-		creds:     creds,
-		api:       transport.NewHTTPClient(transport.RefuseRedirect),
-		objects:   transport.NewHTTPClient(followDownload),
-		timeouts:  transport.DefaultTimeouts(),
-		batchSize: DefaultBatchSize,
-		now:       time.Now,
+		endpoint:    base,
+		origin:      origin(u),
+		creds:       creds,
+		api:         transport.NewHTTPClient(transport.RefuseRedirect),
+		objects:     transport.NewHTTPClient(followDownload),
+		timeouts:    transport.DefaultTimeouts(),
+		batchSize:   DefaultBatchSize,
+		concurrency: DefaultConcurrency,
+		attempts:    DefaultAttempts,
+		now:         time.Now,
 	}
 	for _, o := range opts {
 		o(c)
 	}
-	if c.batchSize < 1 {
-		return nil, errors.New("batch size must be at least 1")
+	if c.batchSize < 1 || c.concurrency < 1 || c.attempts < 1 {
+		return nil, errors.New("batch size, concurrency and attempts must each be at least 1")
 	}
 	return c, nil
 }
