@@ -89,8 +89,44 @@ func (r *gitRequests) count() int {
 	return r.fetches
 }
 
+// fetchLog is a Recorder that keeps the outcome of every fetch.
+type fetchLog struct {
+	mu       sync.Mutex
+	outcomes []error
+	took     []time.Duration
+}
+
+func (*fetchLog) Received(int) {}
+func (*fetchLog) Downloaded()  {}
+
+func (l *fetchLog) FetchDone(took time.Duration, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.outcomes = append(l.outcomes, err)
+	l.took = append(l.took, took)
+}
+
+// results returns how many fetches succeeded and how many failed.
+func (l *fetchLog) results() (succeeded, failed int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, err := range l.outcomes {
+		if l.took[i] <= 0 {
+			// Counted as neither, so the caller's comparison fails.
+			continue
+		}
+		if err == nil {
+			succeeded++
+		} else {
+			failed++
+		}
+	}
+	return succeeded, failed
+}
+
 func TestEnsureFetchesATreeOnce(t *testing.T) {
-	s := openStore(t)
+	var fetches fetchLog
+	s := openStore(t, WithRecorder(&fetches))
 	requests := watchGit(s)
 	repo, commit := testRepository(t), smallCommit(t)
 
@@ -124,6 +160,14 @@ func TestEnsureFetchesATreeOnce(t *testing.T) {
 	if got := requests.count(); got != 1 {
 		t.Fatalf("%d fetch requests after asking for a stored tree, want 1", got)
 	}
+
+	// The one fetch was reported once, and the store counts its tree.
+	if succeeded, failed := fetches.results(); succeeded != 1 || failed != 0 {
+		t.Fatalf("%d successful and %d failed fetches reported, want 1 and 0", succeeded, failed)
+	}
+	if u, err := s.Usage(); err != nil || u.Trees != 1 || u.Volumes != 0 {
+		t.Fatalf("usage %+v, %v, want one tree and no volume", u, err)
+	}
 }
 
 // A caller that stops waiting does not stop the fetch; the next caller gets its result.
@@ -151,7 +195,8 @@ func TestEnsureGoesOnWhenTheCallerLeaves(t *testing.T) {
 }
 
 func TestEnsureReportsAFailedFetch(t *testing.T) {
-	s := openStore(t)
+	var fetches fetchLog
+	s := openStore(t, WithRecorder(&fetches))
 	requests := watchGit(s)
 	repo, unknown := testRepository(t), strings.Repeat("ab", 20)
 	tree := Tree{Repository: RepositoryID(repo.GitURL), Commit: unknown}
@@ -202,6 +247,10 @@ func TestEnsureReportsAFailedFetch(t *testing.T) {
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("a tree exists for the unknown commit: %v", err)
+	}
+	// Every fetch that ran was reported as failed: one per request to the server.
+	if succeeded, failed := fetches.results(); succeeded != 0 || failed != requests.count() {
+		t.Fatalf("%d successful and %d failed fetches reported for %d fetch requests", succeeded, failed, requests.count())
 	}
 }
 

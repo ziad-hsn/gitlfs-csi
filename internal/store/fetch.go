@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto"
 	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
@@ -110,7 +111,9 @@ func (s *Store) Ensure(ctx context.Context, repo Repository, commit string) (str
 
 // run executes a job and publishes its result.
 func (s *Store) run(j *job, tree Tree, repo Repository) {
+	start := time.Now()
 	j.err = s.fetch(s.ctx, tree, repo)
+	s.recorder.FetchDone(time.Since(start), j.err)
 	if j.err == nil {
 		// The tree is on disk now and needs no job to be found.
 		s.forget(tree, j)
@@ -136,7 +139,8 @@ func (s *Store) fetch(ctx context.Context, tree Tree, repo Repository) error {
 	}
 	defer build.discard()
 	if len(objects) > 0 {
-		client, err := lfs.NewClient(endpoint, repo.LFSCredentials, s.lfsOptions...)
+		options := append([]lfs.Option{lfs.WithProgress(s.recorder)}, s.lfsOptions...)
+		client, err := lfs.NewClient(endpoint, repo.LFSCredentials, options...)
 		if err != nil {
 			return err
 		}

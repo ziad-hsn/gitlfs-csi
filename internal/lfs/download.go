@@ -92,7 +92,8 @@ func (c *Client) fill(ctx context.Context, a Action, f *os.File, h hash.Hash, ha
 			resp.Body.Close()
 			continue
 		}
-		err = receive(resp.Body, io.MultiWriter(f, h), a.Size-have)
+		// The progress comes last: it counts only what reached the file.
+		err = receive(resp.Body, io.MultiWriter(f, h, progressWriter{c.progress}), a.Size-have)
 		resp.Body.Close()
 		if err != nil {
 			return fmt.Errorf("download %s: %w", a.OID, err)

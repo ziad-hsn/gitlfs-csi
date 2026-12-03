@@ -9,14 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto"
 	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
+	"github.com/ziad-hsn/gitlfs-csi/internal/lfs/lfstest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
@@ -31,10 +31,6 @@ func mustEnv(t testing.TB, key string) string {
 	return v
 }
 
-func lfsCreds(t testing.TB) transport.Credentials {
-	return transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_LFS_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_LFS_PASSWORD")}
-}
-
 func testCtx(t testing.TB) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -42,74 +38,9 @@ func testCtx(t testing.TB) context.Context {
 	return ctx
 }
 
-var (
-	snapshotOnce sync.Once
-	snapshot     *gitproto.Snapshot
-	errSnapshot  error
-)
-
-// testSnapshot fetches the tree of the test commit once per test run.
-func testSnapshot(t testing.TB) *gitproto.Snapshot {
-	t.Helper()
-	snapshotOnce.Do(func() {
-		git, err := gitproto.NewClient(mustEnv(t, "LFSCSI_TEST_GIT_URL"), transport.Credentials{
-			Username: mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD"),
-		})
-		if err != nil {
-			errSnapshot = err
-			return
-		}
-		caps, err := git.Discover(testCtx(t))
-		if err != nil {
-			errSnapshot = err
-			return
-		}
-		snapshot, errSnapshot = git.FetchSnapshot(testCtx(t), caps, mustEnv(t, "LFSCSI_TEST_COMMIT"), gitproto.SnapshotLimits{})
-	})
-	if errSnapshot != nil {
-		t.Fatal(errSnapshot)
-	}
-	return snapshot
-}
-
-// testObjects returns the LFS objects of the test commit, each once, smallest first.
-func testObjects(t testing.TB) []lfs.Object {
-	t.Helper()
-	seen := map[string]bool{}
-	var objects []lfs.Object
-	for _, e := range testSnapshot(t).Entries {
-		if e.Pointer != nil && !seen[e.Pointer.OID] {
-			seen[e.Pointer.OID] = true
-			objects = append(objects, lfs.Object{OID: e.Pointer.OID, Size: e.Pointer.Size})
-		}
-	}
-	if len(objects) < 2 {
-		t.Fatalf("the test commit has %d LFS objects; the tests need at least 2", len(objects))
-	}
-	slices.SortFunc(objects, func(a, b lfs.Object) int { return int(a.Size - b.Size) })
-	return objects
-}
-
-// testEndpoint resolves the LFS endpoint the way the driver does: from the repository.
-func testEndpoint(t testing.TB) string {
-	t.Helper()
-	config, found, err := testSnapshot(t).PlainFile(lfs.ConfigFile, lfs.MaxConfigFileSize)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !found {
-		config = nil
-	}
-	endpoint, err := lfs.ResolveEndpoint("", config, mustEnv(t, "LFSCSI_TEST_GIT_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return endpoint
-}
-
 func testClient(t testing.TB, opts ...lfs.Option) *lfs.Client {
 	t.Helper()
-	c, err := lfs.NewClient(testEndpoint(t), lfsCreds(t), opts...)
+	c, err := lfs.NewClient(lfstest.Endpoint(t), lfstest.Credentials(t), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,13 +134,13 @@ func TestEndpointComesFromTheRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := testEndpoint(t); got != want {
+	if got := lfstest.Endpoint(t); got != want {
 		t.Fatal("the endpoint resolved from the repository is not LFSCSI_TEST_LFS_URL")
 	}
 }
 
 func TestBatch(t *testing.T) {
-	objects := testObjects(t)
+	objects := lfstest.Objects(t)
 	c := testClient(t, lfs.WithBatchSize(10))
 	requests := watch(c)
 	actions, err := c.Batch(testCtx(t), objects)
@@ -236,9 +167,9 @@ func TestBatch(t *testing.T) {
 }
 
 func TestBatchCredentials(t *testing.T) {
-	objects := testObjects(t)[:1]
+	objects := lfstest.Objects(t)[:1]
 	t.Run("anonymous is refused with a challenge", func(t *testing.T) {
-		c, err := lfs.NewClient(testEndpoint(t), transport.Credentials{})
+		c, err := lfs.NewClient(lfstest.Endpoint(t), transport.Credentials{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,9 +180,9 @@ func TestBatchCredentials(t *testing.T) {
 		}
 	})
 	t.Run("wrong password is refused and not echoed", func(t *testing.T) {
-		creds := lfsCreds(t)
+		creds := lfstest.Credentials(t)
 		creds.Password = "definitely-not-the-password"
-		c, err := lfs.NewClient(testEndpoint(t), creds)
+		c, err := lfs.NewClient(lfstest.Endpoint(t), creds)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -286,13 +217,23 @@ func TestUnknownObject(t *testing.T) {
 	}
 }
 
+// counter is a Progress that adds up what it is told.
+type counter struct{ bytes, objects atomic.Int64 }
+
+func (c *counter) Received(n int) { c.bytes.Add(int64(n)) }
+func (c *counter) Downloaded()    { c.objects.Add(1) }
+
 func TestFetch(t *testing.T) {
-	objects := testObjects(t)[:2]
+	objects := lfstest.Objects(t)[:2]
 	sink := dirSink{t.TempDir()}
-	c := testClient(t, lfs.WithConcurrency(2))
+	var progress counter
+	c := testClient(t, lfs.WithConcurrency(2), lfs.WithProgress(&progress))
 	requests := watch(c)
 	if err := c.Fetch(testCtx(t), objects, sink); err != nil {
 		t.Fatal(err)
+	}
+	if bytes, n := progress.bytes.Load(), progress.objects.Load(); bytes != objects[0].Size+objects[1].Size || n != 2 {
+		t.Fatalf("progress reports %d bytes and %d objects, want %d and 2", bytes, n, objects[0].Size+objects[1].Size)
 	}
 	for _, o := range objects {
 		final := filepath.Join(sink.dir, o.OID)
@@ -310,12 +251,20 @@ func TestFetch(t *testing.T) {
 	if requests.count(isBatch) != 1 || requests.count(isObject) < 2 {
 		t.Fatalf("%d batch requests and %d object requests", requests.count(isBatch), requests.count(isObject))
 	}
+
+	// What the sink has is not downloaded and not reported again.
+	if err := c.Fetch(testCtx(t), objects, sink); err != nil {
+		t.Fatal(err)
+	}
+	if bytes, n := progress.bytes.Load(), progress.objects.Load(); bytes != objects[0].Size+objects[1].Size || n != 2 {
+		t.Fatalf("after a second fetch progress reports %d bytes and %d objects", bytes, n)
+	}
 }
 
 // An object the sink already has is not downloaded again, but the server is still asked about it:
 // its answer is what entitles this repository to the object.
 func TestFetchAsksAboutObjectsItAlreadyHas(t *testing.T) {
-	o := testObjects(t)[0]
+	o := lfstest.Objects(t)[0]
 	sink := dirSink{t.TempDir()}
 	c := testClient(t)
 	if err := c.Fetch(testCtx(t), []lfs.Object{o}, sink); err != nil {
@@ -354,7 +303,7 @@ func (s cancelOnComplete) Complete(oid string) error {
 
 // Once its context has ended a fetch sends nothing and creates nothing.
 func TestFetchStopsWhenItsContextEnds(t *testing.T) {
-	objects := testObjects(t)[:4]
+	objects := lfstest.Objects(t)[:4]
 	names := func(dir string) []string {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -395,7 +344,7 @@ func TestFetchStopsWhenItsContextEnds(t *testing.T) {
 
 // A partial file is continued with a Range request, and the result is the whole object.
 func TestFetchResumes(t *testing.T) {
-	o := testObjects(t)[0]
+	o := lfstest.Objects(t)[0]
 	if o.Size < 2 {
 		t.Fatalf("the smallest object has %d bytes; the test needs at least 2", o.Size)
 	}
@@ -430,7 +379,7 @@ func TestFetchResumes(t *testing.T) {
 // A partial file that is not a prefix of the object is found out by the hash and removed; the
 // next fetch starts clean.
 func TestFetchRejectsAWrongPartialFile(t *testing.T) {
-	o := testObjects(t)[0]
+	o := lfstest.Objects(t)[0]
 	sink := dirSink{t.TempDir()}
 	if err := os.WriteFile(sink.PartialPath(o.OID), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -453,7 +402,7 @@ func TestFetchRejectsAWrongPartialFile(t *testing.T) {
 
 // A partial file longer than the object cannot be a prefix of it and is replaced.
 func TestFetchReplacesAPartialFileThatIsTooLong(t *testing.T) {
-	o := testObjects(t)[0]
+	o := lfstest.Objects(t)[0]
 	sink := dirSink{t.TempDir()}
 	if err := os.WriteFile(sink.PartialPath(o.OID), make([]byte, o.Size+10), 0o600); err != nil {
 		t.Fatal(err)
@@ -485,7 +434,7 @@ func TestFetchEveryObject(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	sink := dirSink{dir}
-	objects := testObjects(t)
+	objects := lfstest.Objects(t)
 	largest := objects[len(objects)-1]
 	c := testClient(t, lfs.WithConcurrency(2))
 
@@ -536,7 +485,7 @@ func TestFetchEveryObject(t *testing.T) {
 
 // With the clock moved past every expiry, each action is renewed before it is used.
 func TestFetchRenewsAnExpiredAction(t *testing.T) {
-	o := testObjects(t)[0]
+	o := lfstest.Objects(t)[0]
 	c := testClient(t)
 	actions, err := c.Batch(testCtx(t), []lfs.Object{o})
 	if err != nil {

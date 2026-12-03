@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/gitproto"
 	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
@@ -67,11 +68,36 @@ type Store struct {
 	gitOptions []gitproto.Option
 	lfsOptions []lfs.Option
 	limits     gitproto.SnapshotLimits
+
+	recorder Recorder
 }
+
+// Recorder receives what the store's fetches do. Its methods are called from several goroutines
+// at the same time.
+type Recorder interface {
+	// The LFS downloads of every fetch report to it.
+	lfs.Progress
+	// FetchDone is called when the fetch of a tree has ended, with how long it took and the
+	// error it failed with, if any.
+	FetchDone(took time.Duration, err error)
+}
+
+// noRecorder is the Recorder of a store that reports to nobody.
+type noRecorder struct{}
+
+func (noRecorder) Received(int)                   {}
+func (noRecorder) Downloaded()                    {}
+func (noRecorder) FetchDone(time.Duration, error) {}
+
+// Option configures a store.
+type Option func(*Store)
+
+// WithRecorder makes the store report its fetches.
+func WithRecorder(r Recorder) Option { return func(s *Store) { s.recorder = r } }
 
 // Open prepares the store in root, an absolute path, and creates the directories it lacks. The
 // directories must be real directories on one filesystem.
-func Open(root string) (*Store, error) {
+func Open(root string, opts ...Option) (*Store, error) {
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf("store path %q is not absolute", root)
 	}
@@ -99,7 +125,13 @@ func Open(root string) (*Store, error) {
 			return nil, fmt.Errorf("store: %s is on another filesystem than %s; hard links need one", path, root)
 		}
 	}
-	s := &Store{root: root, jobs: map[Tree]*job{}, downloads: map[string]*objectLock{}}
+	s := &Store{root: root, jobs: map[Tree]*job{}, downloads: map[string]*objectLock{}, recorder: noRecorder{}}
+	for _, o := range opts {
+		o(s)
+	}
+	if s.recorder == nil {
+		return nil, errors.New("store: recorder must not be nil")
+	}
 	if err := s.CheckWritable(); err != nil {
 		return nil, err
 	}

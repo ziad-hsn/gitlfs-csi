@@ -35,6 +35,7 @@ type Client struct {
 	batchSize   int
 	concurrency int
 	attempts    int
+	progress    Progress
 	now         func() time.Time
 }
 
@@ -49,6 +50,9 @@ func WithConcurrency(n int) Option { return func(c *Client) { c.concurrency = n 
 
 // WithAttempts sets how many times Fetch tries one object or one batch request.
 func WithAttempts(n int) Option { return func(c *Client) { c.attempts = n } }
+
+// WithProgress makes the client report what it downloads.
+func WithProgress(p Progress) Option { return func(c *Client) { c.progress = p } }
 
 // NewClient validates the endpoint and returns a client for it. The endpoint is the URL of the
 // LFS API, the one ResolveEndpoint returns; requests to it carry creds and do not follow
@@ -72,6 +76,7 @@ func NewClient(endpoint string, creds transport.Credentials, opts ...Option) (*C
 		batchSize:   DefaultBatchSize,
 		concurrency: DefaultConcurrency,
 		attempts:    DefaultAttempts,
+		progress:    noProgress{},
 		now:         time.Now,
 	}
 	for _, o := range opts {
@@ -79,6 +84,9 @@ func NewClient(endpoint string, creds transport.Credentials, opts ...Option) (*C
 	}
 	if c.batchSize < 1 || c.concurrency < 1 || c.attempts < 1 {
 		return nil, errors.New("batch size, concurrency and attempts must each be at least 1")
+	}
+	if c.progress == nil {
+		return nil, errors.New("progress must not be nil")
 	}
 	return c, nil
 }

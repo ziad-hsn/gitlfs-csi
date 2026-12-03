@@ -12,9 +12,9 @@ var (
 	testCommit = strings.Repeat("1", 40)
 )
 
-func openStore(t *testing.T) *Store {
+func openStore(t *testing.T, opts ...Option) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "store"))
+	s, err := Open(filepath.Join(t.TempDir(), "store"), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +152,47 @@ func TestTreeOf(t *testing.T) {
 		} else if strings.Contains(err.Error(), "secret") {
 			t.Errorf("%s: the error contains the URL's credential: %v", name, err)
 		}
+	}
+}
+
+func TestUsage(t *testing.T) {
+	s := openStore(t)
+	if u, err := s.Usage(); err != nil || u != (Usage{}) {
+		t.Fatalf("empty store: %+v, %v", u, err)
+	}
+	putObject(t, s, []byte("first"))
+	putObject(t, s, []byte("the second"))
+	// A download in progress is not an object yet.
+	if err := os.WriteFile(s.Objects().PartialPath(testOID), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := TreeOf("https://git.example.test/team/models.git", testCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, volume := range []string{"volume-1", "volume-2"} {
+		if err := s.AddReference(volume, tree); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The tree both volumes wait for has not been fetched.
+	want := Usage{Objects: 2, ObjectBytes: int64(len("first") + len("the second")), Volumes: 2}
+	if u, err := s.Usage(); err != nil || u != want {
+		t.Fatalf("got %+v, %v, want %+v", u, err, want)
+	}
+	if err := s.RemoveReference("volume-1"); err != nil {
+		t.Fatal(err)
+	}
+	want.Volumes = 1
+	if u, err := s.Usage(); err != nil || u != want {
+		t.Fatalf("after removing a reference: %+v, %v, want %+v", u, err, want)
+	}
+}
+
+func TestOpenRejectsANilRecorder(t *testing.T) {
+	if s, err := Open(filepath.Join(t.TempDir(), "store"), WithRecorder(nil)); err == nil {
+		s.Close()
+		t.Fatal("a nil recorder was accepted")
 	}
 }
 

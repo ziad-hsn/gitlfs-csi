@@ -48,6 +48,30 @@ type Sink interface {
 	Complete(oid string) error
 }
 
+// Progress receives what a client downloads. Its methods are called from several goroutines at
+// the same time.
+type Progress interface {
+	// Received is called for each piece of an object's content that has arrived and been
+	// written.
+	Received(bytes int)
+	// Downloaded is called for each object whose download is complete and verified.
+	Downloaded()
+}
+
+// noProgress is the Progress of a client that reports to nobody.
+type noProgress struct{}
+
+func (noProgress) Received(int) {}
+func (noProgress) Downloaded()  {}
+
+// progressWriter passes the size of what is written to it on to a Progress.
+type progressWriter struct{ progress Progress }
+
+func (w progressWriter) Write(p []byte) (int, error) {
+	w.progress.Received(len(p))
+	return len(p), nil
+}
+
 // Fetch makes sink hold objects. It asks the server about every one of them, including those
 // the sink already has: a sink may be shared between repositories, and the server's answer is
 // what entitles this one to an object. Only the missing objects are downloaded, several at a
@@ -121,6 +145,7 @@ func (c *Client) fetchObject(ctx context.Context, a Action, sink Sink) error {
 	if err := sink.Complete(a.OID); err != nil {
 		return fmt.Errorf("LFS object %s: %w", a.OID, err)
 	}
+	c.progress.Downloaded()
 	return nil
 }
 
