@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
@@ -23,9 +24,13 @@ func protocolErrorf(format string, args ...any) error {
 // Client talks to one LFS endpoint. It holds no state beyond its configuration and is safe for
 // concurrent use.
 type Client struct {
-	endpoint  string
-	creds     transport.Credentials
+	endpoint string
+	// origin is scheme, host and port of the endpoint; the credentials go nowhere else.
+	origin string
+	creds  transport.Credentials
+	// api sends batch requests and refuses redirects; objects downloads and follows them.
 	api       *http.Client
+	objects   *http.Client
 	timeouts  transport.Timeouts
 	batchSize int
 	now       func() time.Time
@@ -45,10 +50,16 @@ func NewClient(endpoint string, creds transport.Credentials, opts ...Option) (*C
 	if err != nil {
 		return nil, fmt.Errorf("invalid LFS URL: %w", err)
 	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, fmt.Errorf("invalid LFS URL: %w", transport.WithoutURL(err))
+	}
 	c := &Client{
 		endpoint:  base,
+		origin:    origin(u),
 		creds:     creds,
 		api:       transport.NewHTTPClient(transport.RefuseRedirect),
+		objects:   transport.NewHTTPClient(followDownload),
 		timeouts:  transport.DefaultTimeouts(),
 		batchSize: DefaultBatchSize,
 		now:       time.Now,
