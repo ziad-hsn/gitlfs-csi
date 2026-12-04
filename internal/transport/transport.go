@@ -82,7 +82,7 @@ func BaseURL(raw string) (string, error) {
 }
 
 // UserAgent is the User-Agent header of every request.
-const UserAgent = "lfs-csi-driver"
+const UserAgent = "gitlfs-csi"
 
 // RefuseRedirect is a redirect policy that fails and names the target. A client that sends
 // credentials with its first request uses it: a redirect could carry them somewhere unintended,

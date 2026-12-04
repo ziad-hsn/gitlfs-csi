@@ -1,4 +1,4 @@
-// Command lfs-csi-driver is a node-only CSI driver that mounts a Git LFS repository at a pinned
+// Command gitlfs-csi is a node-only CSI driver that mounts a Git LFS repository at a pinned
 // commit into pods as a read-only inline ephemeral volume.
 package main
 
@@ -50,11 +50,11 @@ type options struct {
 // parseFlags reads the flags and checks them. An error names the flag it is about.
 func parseFlags(args []string, usage io.Writer) (options, error) {
 	var o options
-	flags := flag.NewFlagSet("lfs-csi-driver", flag.ContinueOnError)
+	flags := flag.NewFlagSet("gitlfs-csi", flag.ContinueOnError)
 	flags.SetOutput(usage)
 	flags.StringVar(&o.endpoint, "endpoint", "", "Unix socket the CSI services listen on, as unix:///path/to/csi.sock (required)")
 	flags.StringVar(&o.nodeID, "node-id", "", "name of the node the driver runs on (required)")
-	flags.StringVar(&o.driverName, "driver-name", "", "name of the CSI driver, the one the CSIDriver object has (required)")
+	flags.StringVar(&o.driverName, "driver-name", "gitlfs-csi", "name of the CSI driver, the one the CSIDriver object has")
 	flags.StringVar(&o.storePath, "store", "", "absolute path of the directory that holds the fetched objects and trees (required)")
 	flags.StringVar(&o.namespace, "namespace", "", "namespace of the driver, which holds the Secrets that LFSRepository objects name (required)")
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "kubeconfig file to reach the API server with; without it the driver uses its service account")
@@ -86,7 +86,7 @@ func (o options) validate() error {
 	case o.nodeID == "":
 		return errors.New("-node-id is required")
 	case o.driverName == "":
-		return errors.New("-driver-name is required")
+		return errors.New("-driver-name must not be empty")
 	case o.storePath == "":
 		return errors.New("-store is required")
 	case !filepath.IsAbs(o.storePath):
@@ -130,11 +130,11 @@ func main() {
 		return
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "lfs-csi-driver:", err)
+		fmt.Fprintln(os.Stderr, "gitlfs-csi:", err)
 		os.Exit(2)
 	}
 	if o.showVersion {
-		fmt.Println("lfs-csi-driver", version)
+		fmt.Println("gitlfs-csi", version)
 		return
 	}
 

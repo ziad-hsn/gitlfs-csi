@@ -24,6 +24,8 @@ var (
 )
 
 // Resolved is an LFSRepository together with the credentials its Secrets hold.
+//
+// +kubebuilder:object:generate=false
 type Resolved struct {
 	Spec Spec
 	// GitCredentials and LFSCredentials are zero when the spec names no Secret for them.
@@ -32,6 +34,8 @@ type Resolved struct {
 }
 
 // Reader reads LFSRepository objects and the Secrets they name from the API server.
+//
+// +kubebuilder:object:generate=false
 type Reader struct {
 	client client.Reader
 	// namespace is the driver's own namespace, the only place credentials are read from.

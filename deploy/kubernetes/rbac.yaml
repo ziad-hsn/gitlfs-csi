@@ -10,7 +10,7 @@ metadata:
   name: gitlfs-csi-node
 rules:
   # The LFSRepository a volume names.
-  - apiGroups: ["lfs.csi.example.org"]
+  - apiGroups: ["gitlfs-csi.ziad-hsn.github.io"]
     resources: ["lfsrepositories"]
     verbs: ["get"]
   # Events on the pods that wait for a fetch, in the pods' namespaces.

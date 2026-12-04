@@ -22,11 +22,12 @@ make sanity
 `make sanity` runs [csi-sanity](https://github.com/kubernetes-csi/csi-test/tree/master/pkg/sanity),
 the conformance tests of the kubernetes-csi project, against a running driver. That suite makes
 its volumes through a controller service, which a driver for inline ephemeral volumes does not
-have, so the tests that need one are skipped; `cmd/lfs-csi-driver/sanity_test.go` names them.
+have, so the tests that need one are skipped; `cmd/gitlfs-csi/sanity_test.go` names them.
 `make test` runs it too.
 
 The CRD in `deploy/crd` and the DeepCopy methods are generated from
-`internal/repository/types.go`. After changing that file, run `make generate manifests`.
+`internal/repository/types.go`. After changing a file in that package, run
+`make generate manifests`; `make verify-generated` fails when they are out of date.
 
 The tests use real services and fail where one is missing:
 

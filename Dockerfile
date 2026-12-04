@@ -6,9 +6,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=development
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /lfs-csi-driver ./cmd/lfs-csi-driver
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /gitlfs-csi ./cmd/gitlfs-csi
 
 # The driver mounts volumes, so it runs as root.
 FROM gcr.io/distroless/static:latest
-COPY --from=build /lfs-csi-driver /lfs-csi-driver
-ENTRYPOINT ["/lfs-csi-driver"]
+COPY --from=build /gitlfs-csi /gitlfs-csi
+ENTRYPOINT ["/gitlfs-csi"]

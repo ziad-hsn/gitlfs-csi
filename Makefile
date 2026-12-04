@@ -2,13 +2,13 @@ GO ?= go
 CONTROLLER_GEN ?= $(GO) run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 ENVTEST ?= $(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
 
-.PHONY: build test sanity lint generate manifests
+.PHONY: build test sanity lint generate manifests verify-generated
 
 # The version a build reports: the tag of the commit, or the commit when it has none.
 VERSION ?= $(shell git describe --tags --always --dirty)
 
 build:
-	$(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/lfs-csi-driver ./cmd/lfs-csi-driver
+	$(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/gitlfs-csi ./cmd/gitlfs-csi
 
 # The tests of internal/repository start an API server from the binaries setup-envtest downloads.
 test:
@@ -16,7 +16,7 @@ test:
 
 # csi-sanity, the conformance tests of the kubernetes-csi project, against a running driver.
 sanity:
-	KUBEBUILDER_ASSETS="$$($(ENVTEST) use --bin-dir $(CURDIR)/bin/envtest -p path)" $(GO) test -count=1 -v -run '^TestSanity$$' ./cmd/lfs-csi-driver
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use --bin-dir $(CURDIR)/bin/envtest -p path)" $(GO) test -count=1 -v -run '^TestSanity$$' ./cmd/gitlfs-csi
 
 lint:
 	golangci-lint run
@@ -26,3 +26,7 @@ generate:
 
 manifests:
 	$(CONTROLLER_GEN) crd paths=./internal/repository output:crd:dir=deploy/crd
+
+# Fails when the generated files are not what the Go types produce.
+verify-generated: generate manifests
+	git diff --exit-code -- deploy/crd internal/repository/zz_generated.deepcopy.go

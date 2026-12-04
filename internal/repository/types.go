@@ -6,7 +6,7 @@
 // (make manifests generate).
 //
 // +kubebuilder:object:generate=true
-// +groupName=lfs.csi.example.org
+// +groupName=gitlfs-csi.ziad-hsn.github.io
 // +versionName=v1alpha1
 package repository
 
@@ -113,7 +113,7 @@ type Status struct {
 }
 
 // groupVersion is the API group and version of the LFSRepository resource.
-var groupVersion = schema.GroupVersion{Group: "lfs.csi.example.org", Version: "v1alpha1"}
+var groupVersion = schema.GroupVersion{Group: "gitlfs-csi.ziad-hsn.github.io", Version: "v1alpha1"}
 
 // AddToScheme registers the LFSRepository types with a scheme, so that a client can decode
 // them.

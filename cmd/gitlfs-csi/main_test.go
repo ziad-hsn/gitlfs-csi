@@ -46,10 +46,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestParseFlags(t *testing.T) {
-	valid := []string{
-		"-endpoint=unix:///csi/csi.sock", "-node-id=node-1", "-driver-name=gitlfs-csi",
-		"-store=/var/lib/gitlfs-csi", "-namespace=gitlfs-csi",
-	}
+	valid := []string{"-endpoint=unix:///csi/csi.sock", "-node-id=node-1", "-store=/var/lib/gitlfs-csi", "-namespace=gitlfs-csi"}
 	o, err := parseFlags(valid, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -62,10 +59,10 @@ func TestParseFlags(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", o, want)
 	}
 
-	all := append(valid[:len(valid):len(valid)], "-kubeconfig=/etc/kubeconfig", "-lfs-concurrency=4", "-lfs-attempts=3",
-		"-publish-wait=45s", "-metrics-address=:9090")
+	all := append(valid[:len(valid):len(valid)], "-driver-name=lfs.csi.example.test", "-kubeconfig=/etc/kubeconfig", "-lfs-concurrency=4",
+		"-lfs-attempts=3", "-publish-wait=45s", "-metrics-address=:9090")
 	o, err = parseFlags(all, io.Discard)
-	if err != nil || o.kubeconfig != "/etc/kubeconfig" || o.lfsConcurrency != 4 || o.lfsAttempts != 3 || o.publishWait != 45*time.Second || o.metricsAddress != ":9090" {
+	if err != nil || o.driverName != "lfs.csi.example.test" || o.kubeconfig != "/etc/kubeconfig" || o.lfsConcurrency != 4 || o.lfsAttempts != 3 || o.publishWait != 45*time.Second || o.metricsAddress != ":9090" {
 		t.Fatalf("%+v, %v", o, err)
 	}
 
@@ -102,7 +99,7 @@ func TestParseFlags(t *testing.T) {
 		{"endpoint without scheme", replace("endpoint", "/csi/csi.sock"), "-endpoint"},
 		{"endpoint with a relative path", replace("endpoint", "unix://csi.sock"), "-endpoint"},
 		{"no node id", replace("node-id", "-"), "-node-id"},
-		{"no driver name", replace("driver-name", "-"), "-driver-name"},
+		{"empty driver name", append(replace("store", "/s"), "-driver-name="), "-driver-name"},
 		{"no store", replace("store", "-"), "-store"},
 		{"relative store", replace("store", "var/lib/store"), "-store"},
 		{"no namespace", replace("namespace", "-"), "-namespace"},

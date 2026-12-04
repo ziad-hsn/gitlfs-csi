@@ -69,7 +69,7 @@ func testCtx(t *testing.T) context.Context {
 
 func TestNewIdentity(t *testing.T) {
 	s, _ := openStore(t)
-	for _, name := range []string{"gitlfs-csi", "gitlfs.csi.example.org", "a", "A1", strings.Repeat("a", 63)} {
+	for _, name := range []string{"gitlfs-csi", "csi.example.org", "a", "A1", strings.Repeat("a", 63)} {
 		if _, err := NewIdentity(name, "1.0.0", s); err != nil {
 			t.Errorf("%q: %v", name, err)
 		}

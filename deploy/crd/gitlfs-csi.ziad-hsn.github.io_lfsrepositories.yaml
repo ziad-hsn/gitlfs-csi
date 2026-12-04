@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-  name: lfsrepositories.lfs.csi.example.org
+  name: lfsrepositories.gitlfs-csi.ziad-hsn.github.io
 spec:
-  group: lfs.csi.example.org
+  group: gitlfs-csi.ziad-hsn.github.io
   names:
     kind: LFSRepository
     listKind: LFSRepositoryList
