@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Each job gets what it needs beyond reading the repository.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build and vet
+        run: |
+          make build
+          go vet ./...
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: latest
+      - name: Generated files are current
+        run: make verify-generated
+      - name: Licences of the dependencies
+        run: go run github.com/google/go-licenses@latest check ./cmd/gitlfs-csi --disallowed_types=forbidden,restricted,unknown
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Start a Git server and an LFS server
+        run: make test-servers
+      - name: Let the tests mount in a user namespace
+        # The runner's kernel refuses that to ordinary processes unless this is switched off.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Test
+        run: |
+          . bin/test-servers.env
+          make test TESTFLAGS=-race
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The version comes from the tags.
+          fetch-depth: 0
+      - name: Build
+        run: docker build --build-arg "VERSION=$(git describe --tags --always)" --tag "$IMAGE" .
+      - name: The image runs and carries the licence texts
+        run: |
+          docker run --rm "$IMAGE" -version
+          docker export "$(docker create "$IMAGE")" | tar -t | grep -q '^licenses/github.com/ziad-hsn/gitlfs-csi/LICENSE$'
+      - name: Push
+        if: github.event_name == 'push'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE"
