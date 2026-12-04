@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: gitlfs-csi-node
+  namespace: gitlfs-csi
+  labels:
+    app.kubernetes.io/name: gitlfs-csi
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitlfs-csi
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitlfs-csi
+    spec:
+      serviceAccountName: gitlfs-csi-node
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: driver
+          image: ghcr.io/ziad-hsn/gitlfs-csi:latest
+          args:
+            - -endpoint=unix:///csi/csi.sock
+            - -node-id=$(NODE_NAME)
+            - -driver-name=gitlfs-csi
+            - -store=/store
+            - -namespace=$(POD_NAMESPACE)
+            - -metrics-address=:9810
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            # Mounting, and passing the mounts on to the kubelet, needs a privileged container.
+            privileged: true
+          ports:
+            - name: metrics
+              containerPort: 9810
+            - name: healthz
+              containerPort: 9808
+          # Served by the liveness-probe container, which calls the driver's Probe.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 5
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            # The driver mounts volumes into the pods' directories. Bidirectional makes those
+            # mounts appear on the host, where the kubelet and the containers find them.
+            - name: pods-dir
+              mountPath: /var/lib/kubelet/pods
+              mountPropagation: Bidirectional
+            - name: store
+              mountPath: /store
+        - name: node-driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+          args:
+            - --csi-address=/csi/csi.sock
+            # The path of the driver's socket on the host, which the kubelet uses.
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/gitlfs-csi/csi.sock
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+        - name: liveness-probe
+          image: registry.k8s.io/sig-storage/livenessprobe:v2.20.1
+          args:
+            - --csi-address=/csi/csi.sock
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+      volumes:
+        - name: plugin-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins/gitlfs-csi/
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry/
+            type: Directory
+        - name: pods-dir
+          hostPath:
+            path: /var/lib/kubelet/pods
+            type: Directory
+        # Fetched objects and trees. It must be one file system with room for the repositories
+        # the node's pods mount.
+        - name: store
+          hostPath:
+            path: /var/lib/gitlfs-csi
+            type: DirectoryOrCreate

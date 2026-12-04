@@ -1,0 +1,14 @@
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: gitlfs-csi
+spec:
+  # A volume is a mount on the node; there is nothing to attach.
+  attachRequired: false
+  # The driver needs the pod's namespace to check it against the LFSRepository, and the pod's
+  # name for events.
+  podInfoOnMount: true
+  volumeLifecycleModes:
+    - Ephemeral
+  # The volume is read-only; the kubelet must not try to change the owner of its files.
+  fsGroupPolicy: None
