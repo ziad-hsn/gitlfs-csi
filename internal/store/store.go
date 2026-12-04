@@ -95,6 +95,12 @@ type Option func(*Store)
 // WithRecorder makes the store report its fetches.
 func WithRecorder(r Recorder) Option { return func(s *Store) { s.recorder = r } }
 
+// WithLFSOptions sets options of the LFS client that every fetch creates, such as how many
+// objects it downloads at the same time.
+func WithLFSOptions(opts ...lfs.Option) Option {
+	return func(s *Store) { s.lfsOptions = append(s.lfsOptions, opts...) }
+}
+
 // Open prepares the store in root, an absolute path, and creates the directories it lacks. The
 // directories must be real directories on one filesystem.
 func Open(root string, opts ...Option) (*Store, error) {

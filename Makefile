@@ -4,8 +4,11 @@ ENVTEST ?= $(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-
 
 .PHONY: build test lint generate manifests
 
+# The version a build reports: the tag of the commit, or the commit when it has none.
+VERSION ?= $(shell git describe --tags --always --dirty)
+
 build:
-	$(GO) build -o bin/lfs-csi-driver ./cmd/lfs-csi-driver
+	$(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/lfs-csi-driver ./cmd/lfs-csi-driver
 
 # The tests of internal/repository start an API server from the binaries setup-envtest downloads.
 test:
