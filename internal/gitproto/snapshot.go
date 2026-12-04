@@ -41,8 +41,6 @@ type Entry struct {
 	Kind EntryKind
 	// Executable is the executable bit of a file.
 	Executable bool
-	// BlobID is the git object id of the blob (40 hex).
-	BlobID string
 	// Size is the size of the blob in bytes: the pointer file for an LFS pointer.
 	Size int64
 	// LinkTarget is the target of a symlink.
@@ -61,8 +59,6 @@ func (e *Entry) Open() (io.ReadCloser, error) { return e.obj.Reader() }
 type Snapshot struct {
 	// Commit is the commit id the tree belongs to.
 	Commit string
-	// TreeID is the id of the commit's root tree.
-	TreeID string
 	// Entries are sorted by Path.
 	Entries []Entry
 }
@@ -126,12 +122,12 @@ const (
 // FetchSnapshot fetches the commit and builds its snapshot. It does not run discovery; caps comes
 // from Discover.
 func (c *Client) FetchSnapshot(ctx context.Context, caps *Capabilities, commit string, limits SnapshotLimits) (*Snapshot, error) {
-	fr, err := c.Fetch(ctx, caps, commit)
+	pack, err := c.fetch(ctx, caps, commit)
 	if err != nil {
 		return nil, err
 	}
-	defer fr.Pack.Close()
-	return ReadSnapshot(fr.Pack, commit, limits)
+	defer pack.Close()
+	return ReadSnapshot(pack, commit, limits)
 }
 
 // ReadSnapshot reads a pack stream and returns the tree of commit, which must be in the pack.
@@ -165,7 +161,7 @@ func ReadSnapshot(pack io.Reader, commit string, limits SnapshotLimits) (*Snapsh
 	if err != nil {
 		return nil, fmt.Errorf("commit %s: root tree %s: %w", commit, commitObj.TreeHash, err)
 	}
-	snap := &Snapshot{Commit: commit, TreeID: commitObj.TreeHash.String()}
+	snap := &Snapshot{Commit: commit}
 	w := &walker{store: store, limits: limits, snap: snap}
 	if err := w.walk(tree, "", 0); err != nil {
 		return nil, fmt.Errorf("commit %s: %w", commit, err)
@@ -235,7 +231,7 @@ func (w *walker) entry(p string, te object.TreeEntry) (Entry, error) {
 	if err != nil {
 		return Entry{}, fmt.Errorf("file %q (blob %s): %w", p, te.Hash, err)
 	}
-	e := Entry{Path: p, BlobID: te.Hash.String(), Size: obj.Size(), obj: obj, Executable: te.Mode == filemode.Executable}
+	e := Entry{Path: p, Size: obj.Size(), obj: obj, Executable: te.Mode == filemode.Executable}
 	if te.Mode == filemode.Symlink {
 		if obj.Size() == 0 || obj.Size() > maxLinkTarget {
 			return Entry{}, fmt.Errorf("symlink %q: target size %d is outside 1..%d", p, obj.Size(), maxLinkTarget)

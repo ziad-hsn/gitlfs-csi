@@ -52,7 +52,7 @@ func snapshot(t *testing.T, files []gittest.File) *gitproto.Snapshot {
 }
 
 func treeOf(snap *gitproto.Snapshot) Tree {
-	return Tree{Repository: RepositoryID("https://git.example.test/team/models.git"), Commit: snap.Commit}
+	return Tree{Repository: repositoryID("https://git.example.test/team/models.git"), Commit: snap.Commit}
 }
 
 // listing describes every entry under dir as "path mode detail", sorted.

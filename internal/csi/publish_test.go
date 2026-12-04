@@ -222,15 +222,15 @@ func TestNodePublishVolumeRejects(t *testing.T) {
 		{"mount options", func(r *request) { r.VolumeCapability.GetMount().MountFlags = []string{"noatime"} }, codes.InvalidArgument, "mount options"},
 		{"writable", func(r *request) { r.Readonly = false }, codes.InvalidArgument, "read-only"},
 		{"persistent volume", func(r *request) { delete(r.VolumeContext, ctxEphemeral) }, codes.InvalidArgument, "ephemeral"},
-		{"no repository", func(r *request) { delete(r.VolumeContext, AttrRepository) }, codes.InvalidArgument, AttrRepository},
-		{"no revision", func(r *request) { delete(r.VolumeContext, AttrRevision) }, codes.InvalidArgument, AttrRevision},
-		{"branch name", func(r *request) { r.VolumeContext[AttrRevision] = "main" }, codes.InvalidArgument, "commit id"},
+		{"no repository", func(r *request) { delete(r.VolumeContext, attrRepository) }, codes.InvalidArgument, attrRepository},
+		{"no revision", func(r *request) { delete(r.VolumeContext, attrRevision) }, codes.InvalidArgument, attrRevision},
+		{"branch name", func(r *request) { r.VolumeContext[attrRevision] = "main" }, codes.InvalidArgument, "commit id"},
 		{"unknown attribute", func(r *request) { r.VolumeContext["url"] = "https://git.example.test/x.git" }, codes.InvalidArgument, "unknown volume attributes"},
 		{"no pod namespace", func(r *request) { delete(r.VolumeContext, ctxPodNS) }, codes.InvalidArgument, "podInfoOnMount"},
-		{"repository does not exist", func(r *request) { r.VolumeContext[AttrRepository] = "no-such-repository" }, codes.NotFound, "no-such-repository"},
+		{"repository does not exist", func(r *request) { r.VolumeContext[attrRepository] = "no-such-repository" }, codes.NotFound, "no-such-repository"},
 		{"namespace not allowed", func(r *request) { r.VolumeContext[ctxPodNS] = "other" }, codes.PermissionDenied, `"other"`},
-		{"repository without its Secret", func(r *request) { r.VolumeContext[AttrRepository] = broken }, codes.FailedPrecondition, "absent"},
-		{"commit the server does not have", func(r *request) { r.VolumeContext[AttrRevision] = strings.Repeat("ab", 20) }, codes.NotFound, "the Git server does not have the commit"},
+		{"repository without its Secret", func(r *request) { r.VolumeContext[attrRepository] = broken }, codes.FailedPrecondition, "absent"},
+		{"commit the server does not have", func(r *request) { r.VolumeContext[attrRevision] = strings.Repeat("ab", 20) }, codes.NotFound, "the Git server does not have the commit"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

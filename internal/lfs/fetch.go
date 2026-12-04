@@ -87,7 +87,7 @@ func (c *Client) Fetch(ctx context.Context, objects []Object, sink Sink) error {
 	}
 	var actions []Action
 	err := c.retry(ctx, func() (err error) {
-		actions, err = c.Batch(ctx, objects)
+		actions, err = c.batch(ctx, objects)
 		return err
 	})
 	if err != nil {
@@ -126,7 +126,7 @@ func (c *Client) fetchObject(ctx context.Context, a Action, sink Sink) error {
 	partial := sink.PartialPath(a.OID)
 	err = c.retry(ctx, func() error {
 		if c.expired(a) {
-			renewed, err := c.Batch(ctx, []Object{a.Object})
+			renewed, err := c.batch(ctx, []Object{a.Object})
 			if err != nil {
 				return err
 			}

@@ -31,24 +31,20 @@ var (
 
 // Capabilities is a parsed protocol v2 capability advertisement.
 type Capabilities struct {
-	// Agent is the server's agent string, informational only.
-	Agent string
 	// ObjectFormat is the hash algorithm; "sha1" when the server does not advertise one.
 	ObjectFormat string
 	// Commands maps an advertised command to its feature list, e.g. "fetch" to
 	// ["shallow", "wait-for-done", "filter"].
 	Commands map[string][]string
-	// Other holds the remaining capabilities (key to raw value, empty when none).
-	Other map[string]string
 
 	advertisedObjectFormat bool
 }
 
-// HasCommand reports whether the server advertised the command.
-func (c *Capabilities) HasCommand(cmd string) bool { _, ok := c.Commands[cmd]; return ok }
+// hasCommand reports whether the server advertised the command.
+func (c *Capabilities) hasCommand(cmd string) bool { _, ok := c.Commands[cmd]; return ok }
 
-// HasFeature reports whether the command advertised the feature.
-func (c *Capabilities) HasFeature(cmd, feature string) bool {
+// hasFeature reports whether the command advertised the feature.
+func (c *Capabilities) hasFeature(cmd, feature string) bool {
 	return slices.Contains(c.Commands[cmd], feature)
 }
 
@@ -104,7 +100,7 @@ func parseAdvertisement(r io.Reader, op string) (*Capabilities, error) {
 		return nil, fmt.Errorf("%w: %s: first packet is %s %q, not \"version 2\"", ErrProtocolV2Required, op, first.kind, transport.Printable(first.data, 80))
 	}
 
-	caps := &Capabilities{ObjectFormat: "sha1", Commands: map[string][]string{}, Other: map[string]string{}}
+	caps := &Capabilities{ObjectFormat: "sha1", Commands: map[string][]string{}}
 	seen := map[string]struct{}{}
 	for n := 0; ; n++ {
 		if n >= maxCapabilityLines {
@@ -132,20 +128,14 @@ func parseAdvertisement(r io.Reader, op string) (*Capabilities, error) {
 			return nil, protocolErrorf("%s: capability %q advertised twice", op, key)
 		}
 		seen[key] = struct{}{}
-		switch key {
-		case "agent":
-			caps.Agent = value
-		case "object-format":
+		// A capability this client has no use for, such as agent, is checked and left out.
+		if key == "object-format" {
 			if !hasValue {
 				return nil, protocolErrorf("%s: object-format has no value", op)
 			}
 			caps.ObjectFormat, caps.advertisedObjectFormat = value, true
-		default:
-			if _, isCmd := commandKeys[key]; isCmd {
-				caps.Commands[key] = strings.Fields(value)
-			} else {
-				caps.Other[key] = value
-			}
+		} else if _, isCmd := commandKeys[key]; isCmd {
+			caps.Commands[key] = strings.Fields(value)
 		}
 	}
 	if err := pr.expectEnd(op); err != nil {
@@ -168,7 +158,7 @@ func eofAs(op string, err error) error {
 // commandRequest starts a command request: the command line, the object-format capability when the
 // server advertised one, and the delimiter.
 func commandRequest(caps *Capabilities, command string) (*pktBuilder, error) {
-	if !caps.HasCommand(command) {
+	if !caps.hasCommand(command) {
 		return nil, fmt.Errorf("%w: server did not advertise the %s command", ErrUnsupported, command)
 	}
 	b := newPktBuilder()

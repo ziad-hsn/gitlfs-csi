@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,41 +53,6 @@ func testCtx(t testing.TB) context.Context {
 	return ctx
 }
 
-// gitRequests counts the fetch requests the store's Git client sends. Every request goes on to
-// the real transport unchanged.
-type gitRequests struct {
-	mu      sync.Mutex
-	fetches int
-}
-
-type roundTripper func(*http.Request) (*http.Response, error)
-
-func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
-// watchGit makes the store's Git client report its requests.
-func watchGit(s *Store) *gitRequests {
-	r := &gitRequests{}
-	client := transport.NewHTTPClient(transport.RefuseRedirect)
-	next := client.Transport
-	client.Transport = roundTripper(func(req *http.Request) (*http.Response, error) {
-		// Discovery is a GET; the one POST of a fetch job is the fetch itself.
-		if req.Method == http.MethodPost {
-			r.mu.Lock()
-			r.fetches++
-			r.mu.Unlock()
-		}
-		return next.RoundTrip(req)
-	})
-	s.gitOptions = []gitproto.Option{gitproto.WithHTTPClient(client)}
-	return r
-}
-
-func (r *gitRequests) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.fetches
-}
-
 // fetchLog is a Recorder that keeps the outcome of every fetch.
 type fetchLog struct {
 	mu       sync.Mutex
@@ -104,6 +68,13 @@ func (l *fetchLog) FetchDone(took time.Duration, err error) {
 	defer l.mu.Unlock()
 	l.outcomes = append(l.outcomes, err)
 	l.took = append(l.took, took)
+}
+
+// count returns how many fetches have ended.
+func (l *fetchLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.outcomes)
 }
 
 // results returns how many fetches succeeded and how many failed.
@@ -127,7 +98,6 @@ func (l *fetchLog) results() (succeeded, failed int) {
 func TestEnsureFetchesATreeOnce(t *testing.T) {
 	var fetches fetchLog
 	s := openStore(t, WithRecorder(&fetches))
-	requests := watchGit(s)
 	repo, commit := testRepository(t), smallCommit(t)
 
 	const callers = 6
@@ -142,10 +112,10 @@ func TestEnsureFetchesATreeOnce(t *testing.T) {
 			t.Fatalf("caller %d: %q, %v", i, paths[i], errs[i])
 		}
 	}
-	if got := requests.count(); got != 1 {
-		t.Fatalf("%d fetch requests for %d callers, want 1", got, callers)
+	if got := fetches.count(); got != 1 {
+		t.Fatalf("%d fetches for %d callers, want 1", got, callers)
 	}
-	want, err := s.TreePath(Tree{Repository: RepositoryID(strings.TrimSuffix(repo.GitURL, "/")), Commit: commit})
+	want, err := s.TreePath(Tree{Repository: repositoryID(strings.TrimSuffix(repo.GitURL, "/")), Commit: commit})
 	if err != nil || paths[0] != want {
 		t.Fatalf("path %q, want %q (%v)", paths[0], want, err)
 	}
@@ -157,13 +127,9 @@ func TestEnsureFetchesATreeOnce(t *testing.T) {
 	if path, err := s.Ensure(testCtx(t), repo, commit); err != nil || path != want {
 		t.Fatalf("%q, %v", path, err)
 	}
-	if got := requests.count(); got != 1 {
-		t.Fatalf("%d fetch requests after asking for a stored tree, want 1", got)
-	}
-
-	// The one fetch was reported once, and the store counts its tree.
+	// The one fetch succeeded, and the store counts its tree.
 	if succeeded, failed := fetches.results(); succeeded != 1 || failed != 0 {
-		t.Fatalf("%d successful and %d failed fetches reported, want 1 and 0", succeeded, failed)
+		t.Fatalf("%d successful and %d failed fetches after asking for a stored tree, want 1 and 0", succeeded, failed)
 	}
 	if u, err := s.Usage(); err != nil || u.Trees != 1 || u.Volumes != 0 {
 		t.Fatalf("usage %+v, %v, want one tree and no volume", u, err)
@@ -172,8 +138,8 @@ func TestEnsureFetchesATreeOnce(t *testing.T) {
 
 // A caller that stops waiting does not stop the fetch; the next caller gets its result.
 func TestEnsureGoesOnWhenTheCallerLeaves(t *testing.T) {
-	s := openStore(t)
-	requests := watchGit(s)
+	var fetches fetchLog
+	s := openStore(t, WithRecorder(&fetches))
 	repo, commit := testRepository(t), smallCommit(t)
 
 	gone, cancel := context.WithCancel(context.Background())
@@ -189,17 +155,16 @@ func TestEnsureGoesOnWhenTheCallerLeaves(t *testing.T) {
 	if entries := listing(t, path); len(entries) == 0 {
 		t.Fatal("the tree is empty")
 	}
-	if got := requests.count(); got != 1 {
-		t.Fatalf("%d fetch requests, want 1", got)
+	if got := fetches.count(); got != 1 {
+		t.Fatalf("%d fetches, want 1", got)
 	}
 }
 
 func TestEnsureReportsAFailedFetch(t *testing.T) {
 	var fetches fetchLog
 	s := openStore(t, WithRecorder(&fetches))
-	requests := watchGit(s)
 	repo, unknown := testRepository(t), strings.Repeat("ab", 20)
-	tree := Tree{Repository: RepositoryID(repo.GitURL), Commit: unknown}
+	tree := Tree{Repository: repositoryID(repo.GitURL), Commit: unknown}
 
 	// The caller that waits gets the error, and the next call starts over.
 	_, first := s.Ensure(testCtx(t), repo, unknown)
@@ -209,8 +174,8 @@ func TestEnsureReportsAFailedFetch(t *testing.T) {
 	if server, ok := errors.AsType[*ServerError](first); !ok || server.Server != "Git" || !errors.Is(first, gitproto.ErrNotOurRef) {
 		t.Fatalf("want an error of the Git server for a commit it does not have, got %v", first)
 	}
-	if _, err := s.Ensure(testCtx(t), repo, unknown); err == nil || requests.count() != 2 {
-		t.Fatalf("second call: %v after %d fetch requests, want an error after 2", err, requests.count())
+	if _, err := s.Ensure(testCtx(t), repo, unknown); err == nil || fetches.count() != 2 {
+		t.Fatalf("second call: %v after %d fetches, want an error after 2", err, fetches.count())
 	}
 
 	// When nobody waits, the error is kept for the next call, which does not fetch.
@@ -230,15 +195,15 @@ func TestEnsureReportsAFailedFetch(t *testing.T) {
 	case <-testCtx(t).Done():
 		t.Fatal("the job did not end")
 	}
-	if got := requests.count(); got != 3 {
-		t.Fatalf("%d fetch requests, want 3", got)
+	if got := fetches.count(); got != 3 {
+		t.Fatalf("%d fetches, want 3", got)
 	}
 	_, kept := s.Ensure(testCtx(t), repo, unknown)
-	if kept == nil || kept.Error() != first.Error() || requests.count() != 3 {
-		t.Fatalf("want the kept error without a new fetch, got %v after %d fetch requests", kept, requests.count())
+	if kept == nil || kept.Error() != first.Error() || fetches.count() != 3 {
+		t.Fatalf("want the kept error without a new fetch, got %v after %d fetches", kept, fetches.count())
 	}
-	if _, err := s.Ensure(testCtx(t), repo, unknown); err == nil || requests.count() != 4 {
-		t.Fatalf("the call after the report: %v after %d fetch requests, want an error after 4", err, requests.count())
+	if _, err := s.Ensure(testCtx(t), repo, unknown); err == nil || fetches.count() != 4 {
+		t.Fatalf("the call after the report: %v after %d fetches, want an error after 4", err, fetches.count())
 	}
 
 	path, err := s.TreePath(tree)
@@ -248,9 +213,9 @@ func TestEnsureReportsAFailedFetch(t *testing.T) {
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("a tree exists for the unknown commit: %v", err)
 	}
-	// Every fetch that ran was reported as failed: one per request to the server.
-	if succeeded, failed := fetches.results(); succeeded != 0 || failed != requests.count() {
-		t.Fatalf("%d successful and %d failed fetches reported for %d fetch requests", succeeded, failed, requests.count())
+	// Every one of them failed.
+	if succeeded, failed := fetches.results(); succeeded != 0 || failed != 4 {
+		t.Fatalf("%d successful and %d failed fetches, want 0 and 4", succeeded, failed)
 	}
 }
 
@@ -358,16 +323,15 @@ func TestEnsureTheWholeCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree := Tree{Repository: RepositoryID(gitURL), Commit: commit}
+	tree := Tree{Repository: repositoryID(gitURL), Commit: commit}
 
 	// The first store: two volumes want the tree and stop waiting; the fetch goes on until the
 	// store is closed in the middle of the download.
-	first, err := Open(root)
+	var firstFetches fetchLog
+	first, err := Open(root, WithRecorder(&firstFetches), WithLFSOptions(lfs.WithConcurrency(2)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.lfsOptions = []lfs.Option{lfs.WithConcurrency(2)}
-	firstRequests := watchGit(first)
 	mustAdd(t, first, "volume-a", tree)
 	mustAdd(t, first, "volume-b", tree)
 	var wg sync.WaitGroup
@@ -381,9 +345,6 @@ func TestEnsureTheWholeCommit(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := firstRequests.count(); got != 1 {
-		t.Fatalf("%d fetch requests for two callers, want 1", got)
-	}
 	deadline := time.Now().Add(30 * time.Minute)
 	for len(storedObjects(t, first)) == 0 || largestPartial(t, first) < 32<<20 {
 		if time.Now().After(deadline) {
@@ -392,19 +353,22 @@ func TestEnsureTheWholeCommit(t *testing.T) {
 		time.Sleep(time.Second)
 	}
 	first.Close()
+	// The two callers shared one fetch, which ended when the store closed.
+	if succeeded, failed := firstFetches.results(); succeeded != 0 || failed != 1 {
+		t.Fatalf("%d successful and %d failed fetches in the first store, want 0 and 1", succeeded, failed)
+	}
 	before, partial := storedObjects(t, first), largestPartial(t, first)
 	if _, err := os.Lstat(filepath.Join(root, "trees", tree.Repository, commit)); !os.IsNotExist(err) {
 		t.Fatalf("the tree exists after the interrupted fetch: %v", err)
 	}
 
 	// The second store continues: nothing that was complete is downloaded again.
-	second, err := Open(root)
+	var secondFetches fetchLog
+	second, err := Open(root, WithRecorder(&secondFetches), WithLFSOptions(lfs.WithConcurrency(2)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	second.lfsOptions = []lfs.Option{lfs.WithConcurrency(2)}
-	secondRequests := watchGit(second)
 	if kept := storedObjects(t, second); len(kept) != len(before) || largestPartial(t, second) != partial {
 		t.Fatalf("opening the store changed the downloads: %d objects before, %d after", len(before), len(kept))
 	}
@@ -422,8 +386,8 @@ func TestEnsureTheWholeCommit(t *testing.T) {
 			t.Errorf("object %s was downloaded again", oid[:8])
 		}
 	}
-	if got := secondRequests.count(); got != 1 {
-		t.Fatalf("%d fetch requests in the second store, want 1", got)
+	if succeeded, failed := secondFetches.results(); succeeded != 1 || failed != 0 {
+		t.Fatalf("%d successful and %d failed fetches in the second store, want 1 and 0", succeeded, failed)
 	}
 	files, size := checkManifest(t, path, manifest)
 	t.Logf("closed with %d objects complete and a partial download of %d bytes; the second store finished %d objects in %s; %d files of %d bytes match the manifest",

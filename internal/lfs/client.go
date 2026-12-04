@@ -10,9 +10,9 @@ import (
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
-// DefaultBatchSize is the number of objects one batch request carries, the default of the
+// defaultBatchSize is the number of objects one batch request carries, the default of the
 // reference client.
-const DefaultBatchSize = 100
+const defaultBatchSize = 100
 
 // ErrProtocol is wrapped by every error caused by a response that violates the LFS API.
 var ErrProtocol = errors.New("LFS protocol violation")
@@ -42,9 +42,6 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithBatchSize sets how many objects one batch request carries.
-func WithBatchSize(n int) Option { return func(c *Client) { c.batchSize = n } }
-
 // WithConcurrency sets how many objects Fetch downloads at the same time.
 func WithConcurrency(n int) Option { return func(c *Client) { c.concurrency = n } }
 
@@ -73,7 +70,7 @@ func NewClient(endpoint string, creds transport.Credentials, opts ...Option) (*C
 		api:         transport.NewHTTPClient(transport.RefuseRedirect),
 		objects:     transport.NewHTTPClient(followDownload),
 		timeouts:    transport.DefaultTimeouts(),
-		batchSize:   DefaultBatchSize,
+		batchSize:   defaultBatchSize,
 		concurrency: DefaultConcurrency,
 		attempts:    DefaultAttempts,
 		progress:    noProgress{},
@@ -82,8 +79,8 @@ func NewClient(endpoint string, creds transport.Credentials, opts ...Option) (*C
 	for _, o := range opts {
 		o(c)
 	}
-	if c.batchSize < 1 || c.concurrency < 1 || c.attempts < 1 {
-		return nil, errors.New("batch size, concurrency and attempts must each be at least 1")
+	if c.concurrency < 1 || c.attempts < 1 {
+		return nil, errors.New("concurrency and attempts must each be at least 1")
 	}
 	if c.progress == nil {
 		return nil, errors.New("progress must not be nil")

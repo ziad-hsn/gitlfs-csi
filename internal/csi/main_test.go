@@ -333,8 +333,8 @@ func publishRequest(volumeID, target, repo, revision, namespace string) *csipb.N
 			AccessMode: &csipb.VolumeCapability_AccessMode{Mode: csipb.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
 		},
 		VolumeContext: map[string]string{
-			AttrRepository: repo,
-			AttrRevision:   revision,
+			attrRepository: repo,
+			attrRevision:   revision,
 			ctxEphemeral:   "true",
 			ctxPodNS:       namespace,
 			ctxPodName:     "pod",

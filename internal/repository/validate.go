@@ -18,9 +18,9 @@ const (
 	maxNamespaces = 256
 )
 
-// Validate checks the spec against the same rules the CRD enforces on the API server. The driver
+// validate checks the spec against the same rules the CRD enforces on the API server. The driver
 // calls it on every object it reads, so an object stored without those rules is still rejected.
-func (s *Spec) Validate() error {
+func (s *Spec) validate() error {
 	var errs []error
 	if err := validateURL("spec.git.url", s.Git.URL); err != nil {
 		errs = append(errs, err)

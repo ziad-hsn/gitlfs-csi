@@ -54,7 +54,7 @@ func (r *Reader) Get(ctx context.Context, name string) (*Resolved, error) {
 		}
 		return nil, fmt.Errorf("%w: LFSRepository %q: %w", ErrUnavailable, name, err)
 	}
-	if err := repo.Spec.Validate(); err != nil {
+	if err := repo.Spec.validate(); err != nil {
 		return nil, fmt.Errorf("%w: %q: %w", ErrMisconfigured, name, err)
 	}
 	resolved := &Resolved{Spec: repo.Spec}

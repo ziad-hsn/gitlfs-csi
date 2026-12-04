@@ -112,13 +112,13 @@ type Status struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// GroupVersion is the API group and version of the LFSRepository resource.
-var GroupVersion = schema.GroupVersion{Group: "lfs.csi.example.org", Version: "v1alpha1"}
+// groupVersion is the API group and version of the LFSRepository resource.
+var groupVersion = schema.GroupVersion{Group: "lfs.csi.example.org", Version: "v1alpha1"}
 
 // AddToScheme registers the LFSRepository types with a scheme, so that a client can decode
 // them.
 func AddToScheme(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &LFSRepository{}, &LFSRepositoryList{})
-	metav1.AddToGroupVersion(s, GroupVersion)
+	s.AddKnownTypes(groupVersion, &LFSRepository{}, &LFSRepositoryList{})
+	metav1.AddToGroupVersion(s, groupVersion)
 	return nil
 }

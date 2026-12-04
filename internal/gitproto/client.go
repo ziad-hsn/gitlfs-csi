@@ -3,12 +3,10 @@ package gitproto
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
@@ -22,48 +20,20 @@ type Client struct {
 	timeouts transport.Timeouts
 }
 
-// Option configures a Client.
-type Option func(*Client)
-
-// WithHTTPClient replaces the HTTP client. Its Timeout must be zero (the timeouts of this package
-// apply instead) and it must not follow redirects; NewClient checks both.
-func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
-
-// WithResponseTimeout bounds the wait for the response headers of a request.
-func WithResponseTimeout(d time.Duration) Option {
-	return func(c *Client) { c.timeouts.Response = d }
-}
-
-// WithActivityTimeout bounds the silence between two reads of a response body.
-func WithActivityTimeout(d time.Duration) Option {
-	return func(c *Client) { c.timeouts.Activity = d }
-}
-
 // NewClient validates the repository URL and returns a client for it. The URL must use http or
 // https, have a host, and carry no userinfo, query or fragment; one trailing slash is dropped as
 // the protocol requires.
-func NewClient(rawURL string, creds transport.Credentials, opts ...Option) (*Client, error) {
+func NewClient(rawURL string, creds transport.Credentials) (*Client, error) {
 	base, err := transport.BaseURL(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid repository URL: %w", err)
 	}
-	c := &Client{base: base, creds: creds, timeouts: transport.DefaultTimeouts()}
-	for _, o := range opts {
-		o(c)
-	}
-	if c.http == nil {
-		c.http = transport.NewHTTPClient(transport.RefuseRedirect)
-	}
-	if c.http.Timeout != 0 {
-		return nil, errors.New("HTTP client must not set a total Timeout; use WithResponseTimeout and WithActivityTimeout")
-	}
-	if c.http.CheckRedirect == nil {
-		return nil, errors.New("HTTP client must refuse redirects (set CheckRedirect)")
-	}
-	if err := c.timeouts.Validate(); err != nil {
-		return nil, err
-	}
-	return c, nil
+	return &Client{
+		base:     base,
+		creds:    creds,
+		http:     transport.NewHTTPClient(transport.RefuseRedirect),
+		timeouts: transport.DefaultTimeouts(),
+	}, nil
 }
 
 // do sends a request and returns the response body if the status is 200 and the Content-Type

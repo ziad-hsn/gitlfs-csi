@@ -54,7 +54,7 @@ func TestSpecValidate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := validSpec()
 			tt.mutate(&s)
-			err := s.Validate()
+			err := s.validate()
 			switch {
 			case tt.wantErr == "" && err != nil:
 				t.Fatalf("unexpected error: %v", err)
@@ -70,7 +70,7 @@ func TestSpecValidate(t *testing.T) {
 func TestErrorsDoNotLeakCredentials(t *testing.T) {
 	s := validSpec()
 	s.Git.URL = "https://user:hunter2@host/repo.git"
-	err := s.Validate()
+	err := s.validate()
 	if err == nil {
 		t.Fatal("expected error")
 	}

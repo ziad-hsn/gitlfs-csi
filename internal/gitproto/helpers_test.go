@@ -61,9 +61,9 @@ func mustCommitID(t testing.TB, key, id string) string {
 // every other regular file in its directory.
 func manifestPath(t testing.TB) string { return mustEnv(t, "LFSCSI_TEST_MANIFEST") }
 
-func testClient(t testing.TB, opts ...Option) *Client {
+func testClient(t testing.TB) *Client {
 	t.Helper()
-	c, err := NewClient(testURL(t), testCreds(t), opts...)
+	c, err := NewClient(testURL(t), testCreds(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,13 +95,13 @@ func fetchPack(t testing.TB, commit string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, err := c.Fetch(testCtx(t), caps, commit)
+	pack, err := c.fetch(testCtx(t), caps, commit)
 	if err != nil {
 		t.Fatalf("fetch %s: %v", commit, err)
 	}
-	defer fr.Pack.Close()
+	defer pack.Close()
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, fr.Pack); err != nil {
+	if _, err := io.Copy(&buf, pack); err != nil {
 		t.Fatalf("reading pack of %s: %v", commit, err)
 	}
 	packCache[commit] = buf.Bytes()

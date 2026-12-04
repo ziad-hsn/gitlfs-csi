@@ -16,8 +16,8 @@ const MaxPointerSize = 1024
 // Pointer-file version URLs defined by the specification. The second is the pre-release URL that
 // readers accept.
 const (
-	VersionV1     = "https://git-lfs.github.com/spec/v1"
-	VersionHawser = "https://hawser.github.com/spec/v1"
+	versionV1     = "https://git-lfs.github.com/spec/v1"
+	versionHawser = "https://hawser.github.com/spec/v1"
 )
 
 // Version URL prefixes that identify a blob as an attempted LFS pointer. A blob whose first line
@@ -28,27 +28,17 @@ const (
 	specPrefixHawser  = "https://hawser.github.com/spec/"
 )
 
-// ErrInvalidPointer is wrapped by every error ParsePointer returns for a blob that claims to be a
-// pointer but violates the specification.
-var ErrInvalidPointer = errors.New("invalid LFS pointer")
+// errInvalidPointer is wrapped by every error ParsePointer returns for a blob that claims to be
+// a pointer but violates the specification.
+var errInvalidPointer = errors.New("invalid LFS pointer")
 
-// Pointer is a parsed Git LFS pointer file.
+// Pointer is what a Git LFS pointer file says about its object. Lines other than version, oid
+// and size are checked like the rest and not kept.
 type Pointer struct {
-	// Version is the version URL (VersionV1 or VersionHawser).
-	Version string
 	// OID is the lower-case hex SHA-256 of the object, without the "sha256:" prefix.
 	OID string
 	// Size is the object size in bytes.
 	Size int64
-	// Extra holds any keys other than version, oid and size, in file order, so that tools that
-	// rewrite pointers can preserve them.
-	Extra []KeyValue
-}
-
-// KeyValue is one extension line of a pointer file.
-type KeyValue struct {
-	Key   string
-	Value string
 }
 
 // LooksLikePointer reports whether data begins with a line that names an LFS pointer spec
@@ -71,17 +61,17 @@ func LooksLikePointer(data []byte) bool {
 // and fewer than 1024 bytes in total. There is exactly one valid encoding of a pointer.
 func ParsePointer(data []byte) (*Pointer, error) {
 	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: empty content (an empty file is its own pointer)", ErrInvalidPointer)
+		return nil, fmt.Errorf("%w: empty content (an empty file is its own pointer)", errInvalidPointer)
 	}
 	if len(data) >= MaxPointerSize {
-		return nil, fmt.Errorf("%w: %d bytes, must be fewer than %d", ErrInvalidPointer, len(data), MaxPointerSize)
+		return nil, fmt.Errorf("%w: %d bytes, must be fewer than %d", errInvalidPointer, len(data), MaxPointerSize)
 	}
 	if !utf8.Valid(data) {
-		return nil, fmt.Errorf("%w: not valid UTF-8", ErrInvalidPointer)
+		return nil, fmt.Errorf("%w: not valid UTF-8", errInvalidPointer)
 	}
 	text := string(data)
 	if !strings.HasSuffix(text, "\n") {
-		return nil, fmt.Errorf("%w: missing trailing newline", ErrInvalidPointer)
+		return nil, fmt.Errorf("%w: missing trailing newline", errInvalidPointer)
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 
@@ -94,32 +84,31 @@ func ParsePointer(data []byte) (*Pointer, error) {
 	for i, line := range lines {
 		key, value, ok := strings.Cut(line, " ")
 		if !ok {
-			return nil, fmt.Errorf("%w: line %d has no key/value separator", ErrInvalidPointer, i+1)
+			return nil, fmt.Errorf("%w: line %d has no key/value separator", errInvalidPointer, i+1)
 		}
 		if !validKey(key) {
-			return nil, fmt.Errorf("%w: line %d: key %q has characters outside [a-z0-9.-]", ErrInvalidPointer, i+1, key)
+			return nil, fmt.Errorf("%w: line %d: key %q has characters outside [a-z0-9.-]", errInvalidPointer, i+1, key)
 		}
 		if strings.HasPrefix(value, " ") || value == "" {
-			return nil, fmt.Errorf("%w: line %d: value for %q must be non-empty and follow a single space", ErrInvalidPointer, i+1, key)
+			return nil, fmt.Errorf("%w: line %d: value for %q must be non-empty and follow a single space", errInvalidPointer, i+1, key)
 		}
 		if strings.ContainsRune(value, '\r') {
-			return nil, fmt.Errorf("%w: line %d: value for %q contains a carriage return", ErrInvalidPointer, i+1, key)
+			return nil, fmt.Errorf("%w: line %d: value for %q contains a carriage return", errInvalidPointer, i+1, key)
 		}
 		if i == 0 {
 			if key != "version" {
-				return nil, fmt.Errorf("%w: first key must be version, got %q", ErrInvalidPointer, key)
+				return nil, fmt.Errorf("%w: first key must be version, got %q", errInvalidPointer, key)
 			}
-			if value != VersionV1 && value != VersionHawser {
-				return nil, fmt.Errorf("%w: unsupported version %q", ErrInvalidPointer, value)
+			if value != versionV1 && value != versionHawser {
+				return nil, fmt.Errorf("%w: unsupported version %q", errInvalidPointer, value)
 			}
-			p.Version = value
 			continue
 		}
 		if key == "version" {
-			return nil, fmt.Errorf("%w: line %d: duplicate version", ErrInvalidPointer, i+1)
+			return nil, fmt.Errorf("%w: line %d: duplicate version", errInvalidPointer, i+1)
 		}
 		if i > 1 && key <= prevKey {
-			return nil, fmt.Errorf("%w: line %d: key %q is not in strictly ascending order after %q", ErrInvalidPointer, i+1, key, prevKey)
+			return nil, fmt.Errorf("%w: line %d: key %q is not in strictly ascending order after %q", errInvalidPointer, i+1, key, prevKey)
 		}
 		prevKey = key
 		switch key {
@@ -135,15 +124,13 @@ func ParsePointer(data []byte) (*Pointer, error) {
 				return nil, err
 			}
 			p.Size, haveSz = size, true
-		default:
-			p.Extra = append(p.Extra, KeyValue{Key: key, Value: value})
 		}
 	}
 	if !haveOID {
-		return nil, fmt.Errorf("%w: missing oid", ErrInvalidPointer)
+		return nil, fmt.Errorf("%w: missing oid", errInvalidPointer)
 	}
 	if !haveSz {
-		return nil, fmt.Errorf("%w: missing size", ErrInvalidPointer)
+		return nil, fmt.Errorf("%w: missing size", errInvalidPointer)
 	}
 	return &p, nil
 }
@@ -171,14 +158,14 @@ func isLowerHex(c byte) bool {
 func parseOID(v string) (string, error) {
 	hexPart, ok := strings.CutPrefix(v, "sha256:")
 	if !ok {
-		return "", fmt.Errorf("%w: oid %q must start with \"sha256:\" (only sha256 is supported)", ErrInvalidPointer, v)
+		return "", fmt.Errorf("%w: oid %q must start with \"sha256:\" (only sha256 is supported)", errInvalidPointer, v)
 	}
 	if len(hexPart) != 64 {
-		return "", fmt.Errorf("%w: oid has %d hex characters, want 64", ErrInvalidPointer, len(hexPart))
+		return "", fmt.Errorf("%w: oid has %d hex characters, want 64", errInvalidPointer, len(hexPart))
 	}
 	for i := 0; i < len(hexPart); i++ {
 		if !isLowerHex(hexPart[i]) {
-			return "", fmt.Errorf("%w: oid must be lower-case hexadecimal", ErrInvalidPointer)
+			return "", fmt.Errorf("%w: oid must be lower-case hexadecimal", errInvalidPointer)
 		}
 	}
 	return hexPart, nil
@@ -187,11 +174,11 @@ func parseOID(v string) (string, error) {
 func parseSize(v string) (int64, error) {
 	for i := 0; i < len(v); i++ {
 		if v[i] < '0' || v[i] > '9' {
-			return 0, fmt.Errorf("%w: size %q is not a non-negative decimal integer", ErrInvalidPointer, v)
+			return 0, fmt.Errorf("%w: size %q is not a non-negative decimal integer", errInvalidPointer, v)
 		}
 	}
 	if len(v) > 1 && v[0] == '0' {
-		return 0, fmt.Errorf("%w: size %q has leading zeros", ErrInvalidPointer, v)
+		return 0, fmt.Errorf("%w: size %q has leading zeros", errInvalidPointer, v)
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
@@ -199,7 +186,7 @@ func parseSize(v string) (int64, error) {
 		if ne, ok := errors.AsType[*strconv.NumError](err); ok {
 			err = ne.Err
 		}
-		return 0, fmt.Errorf("%w: size %q: %w", ErrInvalidPointer, v, err)
+		return 0, fmt.Errorf("%w: size %q: %w", errInvalidPointer, v, err)
 	}
 	return n, nil
 }

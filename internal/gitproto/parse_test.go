@@ -102,11 +102,12 @@ func TestParseAdvertisement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if caps.Agent != "git/2.48.1" || caps.ObjectFormat != "sha1" || !caps.HasFeature("fetch", "shallow") || !caps.HasFeature("fetch", "filter") || !caps.HasFeature("ls-refs", "unborn") {
+		if caps.ObjectFormat != "sha1" || !caps.hasFeature("fetch", "shallow") || !caps.hasFeature("fetch", "filter") || !caps.hasFeature("ls-refs", "unborn") {
 			t.Fatalf("%+v", caps)
 		}
-		if _, ok := caps.Other["server-option"]; !ok {
-			t.Fatal("server-option missing")
+		// agent and server-option are accepted and not kept: the client has no use for them.
+		if len(caps.Commands) != 2 {
+			t.Fatalf("commands %v, want ls-refs and fetch only", caps.Commands)
 		}
 	})
 	t.Run("without service header", func(t *testing.T) {
@@ -193,21 +194,21 @@ func TestParseFetchResponse(t *testing.T) {
 	band := func(b byte, s string) string { return pk(string([]byte{b}) + s) }
 	t.Run("shallow-info then packfile", func(t *testing.T) {
 		in := pk("shallow-info\n") + pk("shallow "+commit) + delim + pk("packfile\n") + band(2, "progress") + band(1, "PACK") + band(1, "data") + flush
-		fr, err := parseFetchResponse(nopCloser{strings.NewReader(in)}, commit)
+		pack, err := parseFetchResponse(nopCloser{strings.NewReader(in)}, commit)
 		if err != nil {
 			t.Fatal(err)
 		}
-		b, err := io.ReadAll(fr.Pack)
-		if err != nil || string(b) != "PACKdata" || len(fr.Shallow) != 1 {
-			t.Fatalf("%q %v %v", b, err, fr.Shallow)
+		b, err := io.ReadAll(pack)
+		if err != nil || string(b) != "PACKdata" {
+			t.Fatalf("%q %v", b, err)
 		}
 	})
 	t.Run("packfile only (root commit)", func(t *testing.T) {
-		fr, err := parseFetchResponse(nopCloser{strings.NewReader(pk("packfile\n") + band(1, "x") + flush)}, commit)
+		pack, err := parseFetchResponse(nopCloser{strings.NewReader(pk("packfile\n") + band(1, "x") + flush)}, commit)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b, err := io.ReadAll(fr.Pack); err != nil || string(b) != "x" || len(fr.Shallow) != 0 {
+		if b, err := io.ReadAll(pack); err != nil || string(b) != "x" {
 			t.Fatalf("%q %v", b, err)
 		}
 	})
@@ -254,11 +255,11 @@ func TestParseFetchResponse(t *testing.T) {
 	}
 	for _, tt := range streamErrs {
 		t.Run(tt.name, func(t *testing.T) {
-			fr, err := parseFetchResponse(nopCloser{strings.NewReader(pk("packfile\n") + tt.in)}, commit)
+			pack, err := parseFetchResponse(nopCloser{strings.NewReader(pk("packfile\n") + tt.in)}, commit)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = io.ReadAll(fr.Pack)
+			_, err = io.ReadAll(pack)
 			if err == nil || !strings.Contains(err.Error(), tt.msg) || (tt.want != nil && !errors.Is(err, tt.want)) {
 				t.Fatalf("got %v", err)
 			}

@@ -1,9 +1,18 @@
 package lfs
 
 import (
+	"context"
 	"net/http"
 	"time"
 )
+
+// Batch sends the batch request the way Fetch does.
+func (c *Client) Batch(ctx context.Context, objects []Object) ([]Action, error) {
+	return c.batch(ctx, objects)
+}
+
+// SetBatchSize sets how many objects one batch request carries.
+func (c *Client) SetBatchSize(n int) { c.batchSize = n }
 
 // SetClock replaces the client's clock.
 func (c *Client) SetClock(now func() time.Time) { c.now = now }

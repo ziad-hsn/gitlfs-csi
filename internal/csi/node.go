@@ -119,7 +119,7 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csipb.NodePublishVolu
 	if err := checkCapability(req.GetVolumeCapability()); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	attrs, err := ParseVolumeAttributes(req.GetVolumeContext(), req.GetReadonly())
+	attrs, err := parseVolumeAttributes(req.GetVolumeContext(), req.GetReadonly())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -145,7 +145,7 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csipb.NodePublishVolu
 }
 
 // publish finds the repository of a volume, waits for the tree of its commit and mounts it.
-func (n *Node) publish(ctx context.Context, volumeID, target string, attrs VolumeAttributes) error {
+func (n *Node) publish(ctx context.Context, volumeID, target string, attrs volumeAttributes) error {
 	repo, err := n.repositories.Get(ctx, attrs.Repository)
 	if err != nil {
 		return err
@@ -187,7 +187,7 @@ func (n *Node) publish(ctx context.Context, volumeID, target string, attrs Volum
 
 // waitForTree returns the directory of a volume's tree once the tree is in the store. A pod
 // that has to wait for a fetch gets an event when the wait begins and one when it ends.
-func (n *Node) waitForTree(ctx context.Context, volumeID string, source store.Repository, tree store.Tree, attrs VolumeAttributes) (string, error) {
+func (n *Node) waitForTree(ctx context.Context, volumeID string, source store.Repository, tree store.Tree, attrs volumeAttributes) (string, error) {
 	path, err := n.store.TreePath(tree)
 	if err != nil {
 		return "", err
@@ -223,7 +223,7 @@ func (n *Node) waitForTree(ctx context.Context, volumeID string, source store.Re
 
 // event records an event on the pod of a volume. The kubelet names the pod only when the
 // CSIDriver object asks for it; without the name there is nothing to attach an event to.
-func (n *Node) event(attrs VolumeAttributes, eventType, reason, format string, args ...any) {
+func (n *Node) event(attrs volumeAttributes, eventType, reason, format string, args ...any) {
 	if attrs.PodName == "" || attrs.PodUID == "" {
 		return
 	}

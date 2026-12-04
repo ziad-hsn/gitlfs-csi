@@ -65,7 +65,6 @@ type Store struct {
 	downloads map[string]*objectLock
 
 	// Settings of the clients a fetch creates.
-	gitOptions []gitproto.Option
 	lfsOptions []lfs.Option
 	limits     gitproto.SnapshotLimits
 
@@ -175,14 +174,14 @@ func (s *Store) CheckWritable() error {
 
 // Tree names one tree: a commit of a repository.
 type Tree struct {
-	// Repository is the id RepositoryID returns.
+	// Repository is the id repositoryID returns.
 	Repository string
 	// Commit is the full commit id.
 	Commit string
 }
 
-// RepositoryID returns the name a repository has in the store: the SHA-256 of its Git URL.
-func RepositoryID(gitURL string) string { return digest(gitURL) }
+// repositoryID returns the name a repository has in the store: the SHA-256 of its Git URL.
+func repositoryID(gitURL string) string { return digest(gitURL) }
 
 // digest returns the SHA-256 of s in hex, a name that is safe as a path component.
 func digest(s string) string {

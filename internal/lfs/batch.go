@@ -60,16 +60,16 @@ func (e *ObjectError) Error() string {
 	return fmt.Sprintf("LFS object %s: server answered %d: %s", e.OID, e.Code, e.Message)
 }
 
-// Batch asks the server how to download objects and returns one action per object, in the order
+// batch asks the server how to download objects and returns one action per object, in the order
 // given. Each object must be listed once. An object the server refuses fails the whole call with
 // an ObjectError; a status other than 200 fails it with a transport.StatusError.
-func (c *Client) Batch(ctx context.Context, objects []Object) ([]Action, error) {
+func (c *Client) batch(ctx context.Context, objects []Object) ([]Action, error) {
 	if err := validateObjects(objects); err != nil {
 		return nil, err
 	}
 	actions := make([]Action, 0, len(objects))
 	for chunk := range slices.Chunk(objects, c.batchSize) {
-		got, err := c.batch(ctx, chunk)
+		got, err := c.batchChunk(ctx, chunk)
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +129,7 @@ func encodeBatchRequest(objects []Object) ([]byte, error) {
 	return json.Marshal(req)
 }
 
-func (c *Client) batch(ctx context.Context, objects []Object) ([]Action, error) {
+func (c *Client) batchChunk(ctx context.Context, objects []Object) ([]Action, error) {
 	const op = "batch"
 	body, err := encodeBatchRequest(objects)
 	if err != nil {

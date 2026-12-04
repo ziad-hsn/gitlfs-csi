@@ -34,7 +34,7 @@ func TreeOf(gitURL, commit string) (Tree, error) {
 	if err != nil {
 		return Tree{}, err
 	}
-	return Tree{Repository: RepositoryID(base), Commit: commit}, nil
+	return Tree{Repository: repositoryID(base), Commit: commit}, nil
 }
 
 // baseURL returns a Git URL in the form the store names repositories by.
@@ -77,7 +77,7 @@ func (s *Store) Ensure(ctx context.Context, repo Repository, commit string) (str
 		return "", err
 	}
 	repo.GitURL = gitURL
-	tree := Tree{Repository: RepositoryID(gitURL), Commit: commit}
+	tree := Tree{Repository: repositoryID(gitURL), Commit: commit}
 	path, err := s.TreePath(tree)
 	if err != nil {
 		return "", err
@@ -156,7 +156,7 @@ func (s *Store) fetch(ctx context.Context, tree Tree, repo Repository) error {
 // The snapshot lives only in this function: it holds every file of the commit in memory, and
 // the LFS download that follows can take long.
 func (s *Store) fetchGit(ctx context.Context, tree Tree, repo Repository) (*treeBuild, []lfs.Object, string, error) {
-	git, err := gitproto.NewClient(repo.GitURL, repo.GitCredentials, s.gitOptions...)
+	git, err := gitproto.NewClient(repo.GitURL, repo.GitCredentials)
 	if err != nil {
 		return nil, nil, "", err
 	}

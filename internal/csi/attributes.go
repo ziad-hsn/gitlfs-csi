@@ -12,10 +12,10 @@ import (
 
 // Volume attribute keys set by the pod author.
 const (
-	// AttrRepository names an LFSRepository.
-	AttrRepository = "repository"
-	// AttrRevision is the full commit id to mount.
-	AttrRevision = "revision"
+	// attrRepository names an LFSRepository.
+	attrRepository = "repository"
+	// attrRevision is the full commit id to mount.
+	attrRevision = "revision"
 )
 
 // Keys injected by the kubelet into the volume context of an inline ephemeral volume
@@ -39,8 +39,8 @@ var (
 	uidPattern = regexp.MustCompile(`^[0-9a-fA-F-]{1,64}$`)
 )
 
-// VolumeAttributes is the validated volume context of one inline ephemeral volume.
-type VolumeAttributes struct {
+// volumeAttributes is the validated volume context of one inline ephemeral volume.
+type volumeAttributes struct {
 	// Repository is the name of the LFSRepository to mount.
 	Repository string
 	// Revision is the 40-hex commit id to mount.
@@ -51,11 +51,11 @@ type VolumeAttributes struct {
 	PodUID       string
 }
 
-// ParseVolumeAttributes validates a NodePublishVolume request's volume context. Anything outside
+// parseVolumeAttributes validates a NodePublishVolume request's volume context. Anything outside
 // the contract is an error: unknown keys, a missing key, a malformed value, a volume that is not
 // inline ephemeral, or one that is not read-only.
-func ParseVolumeAttributes(volumeContext map[string]string, readonly bool) (VolumeAttributes, error) {
-	var a VolumeAttributes
+func parseVolumeAttributes(volumeContext map[string]string, readonly bool) (volumeAttributes, error) {
+	var a volumeAttributes
 
 	if !readonly {
 		return a, fmt.Errorf("volume must be read-only (readOnly: true)")
@@ -66,7 +66,7 @@ func ParseVolumeAttributes(volumeContext map[string]string, readonly bool) (Volu
 
 	var unknown []string
 	for k := range volumeContext {
-		if k == AttrRepository || k == AttrRevision {
+		if k == attrRepository || k == attrRevision {
 			continue
 		}
 		if _, ok := kubeletKeys[k]; ok {
@@ -79,20 +79,20 @@ func ParseVolumeAttributes(volumeContext map[string]string, readonly bool) (Volu
 		return a, fmt.Errorf("unknown volume attributes: %s", strings.Join(unknown, ", "))
 	}
 
-	a.Repository = volumeContext[AttrRepository]
+	a.Repository = volumeContext[attrRepository]
 	if a.Repository == "" {
-		return a, fmt.Errorf("volume attribute %q is required", AttrRepository)
+		return a, fmt.Errorf("volume attribute %q is required", attrRepository)
 	}
 	if len(validation.IsDNS1123Subdomain(a.Repository)) > 0 {
-		return a, fmt.Errorf("volume attribute %q: %q is not a valid LFSRepository name", AttrRepository, a.Repository)
+		return a, fmt.Errorf("volume attribute %q: %q is not a valid LFSRepository name", attrRepository, a.Repository)
 	}
 
-	a.Revision = volumeContext[AttrRevision]
+	a.Revision = volumeContext[attrRevision]
 	if a.Revision == "" {
-		return a, fmt.Errorf("volume attribute %q is required", AttrRevision)
+		return a, fmt.Errorf("volume attribute %q is required", attrRevision)
 	}
 	if !revisionPattern.MatchString(a.Revision) {
-		return a, fmt.Errorf("volume attribute %q: %q is not a full 40-character lower-case hex commit id (branch and tag names are not accepted)", AttrRevision, a.Revision)
+		return a, fmt.Errorf("volume attribute %q: %q is not a full 40-character lower-case hex commit id (branch and tag names are not accepted)", attrRevision, a.Revision)
 	}
 
 	a.PodNamespace = volumeContext[ctxPodNS]

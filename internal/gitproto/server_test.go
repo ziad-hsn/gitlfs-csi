@@ -23,11 +23,11 @@ func TestDiscover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("agent=%s object-format=%s commands=%v other=%v", caps.Agent, caps.ObjectFormat, caps.Commands, caps.Other)
-	if !caps.HasCommand("ls-refs") || !caps.HasCommand("fetch") {
+	t.Logf("object-format=%s commands=%v", caps.ObjectFormat, caps.Commands)
+	if !caps.hasCommand("ls-refs") || !caps.hasCommand("fetch") {
 		t.Fatalf("ls-refs and fetch must be advertised: %v", caps.Commands)
 	}
-	if !caps.HasFeature("fetch", "shallow") {
+	if !caps.hasFeature("fetch", "shallow") {
 		t.Fatalf("fetch=shallow must be advertised: %v", caps.Commands["fetch"])
 	}
 	if caps.ObjectFormat != "sha1" {
@@ -89,7 +89,8 @@ func TestRedirectIsRefused(t *testing.T) {
 }
 
 func TestResponseTimeout(t *testing.T) {
-	c := testClient(t, WithResponseTimeout(time.Microsecond))
+	c := testClient(t)
+	c.timeouts.Response = time.Microsecond
 	_, err := c.Discover(testCtx(t))
 	if !errors.Is(err, transport.ErrActivityTimeout) {
 		t.Fatalf("want ErrActivityTimeout, got %v", err)
@@ -104,11 +105,12 @@ func TestActivityTimeoutCutsTheBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := testClient(t, WithActivityTimeout(time.Nanosecond))
-	fr, err := c.Fetch(testCtx(t), caps, testCommit(t))
+	c := testClient(t)
+	c.timeouts.Activity = time.Nanosecond
+	pack, err := c.fetch(testCtx(t), caps, testCommit(t))
 	if err == nil {
-		_, err = io.Copy(io.Discard, fr.Pack)
-		fr.Pack.Close()
+		_, err = io.Copy(io.Discard, pack)
+		pack.Close()
 	}
 	if !errors.Is(err, transport.ErrActivityTimeout) {
 		t.Fatalf("want ErrActivityTimeout, got %v", err)
@@ -124,11 +126,11 @@ func TestLsRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refs, err := c.LsRefs(testCtx(t), caps, LsRefsOptions{Prefixes: []string{"refs/heads/"}, Peel: true, Symrefs: true})
+	refs, err := c.lsRefs(testCtx(t), caps, lsRefsOptions{Prefixes: []string{"refs/heads/"}, Peel: true, Symrefs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var main *Ref
+	var main *ref
 	for i := range refs {
 		if refs[i].Name == "refs/heads/main" {
 			main = &refs[i]
@@ -149,7 +151,7 @@ func TestFetchUnknownCommitFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Fetch(testCtx(t), caps, strings.Repeat("ab", 20))
+	_, err = c.fetch(testCtx(t), caps, strings.Repeat("ab", 20))
 	if err == nil {
 		t.Fatal("fetching a commit the repository does not have must fail")
 	}
@@ -169,7 +171,7 @@ func TestFetchRejectsBadCommitID(t *testing.T) {
 	}
 	commit := testCommit(t)
 	for _, bad := range []string{"main", commit[:7], strings.ToUpper(commit), commit + "\n", ""} {
-		if _, err := c.Fetch(testCtx(t), caps, bad); err == nil {
+		if _, err := c.fetch(testCtx(t), caps, bad); err == nil {
 			t.Errorf("Fetch(%q) must fail before any request", bad)
 		}
 	}
@@ -287,7 +289,7 @@ func TestFetchNonTipCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refs, err := c.LsRefs(testCtx(t), caps, LsRefsOptions{Prefixes: []string{"refs/heads/", "refs/tags/"}, Peel: true})
+	refs, err := c.lsRefs(testCtx(t), caps, lsRefsOptions{Prefixes: []string{"refs/heads/", "refs/tags/"}, Peel: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,15 +305,12 @@ func TestFetchNonTipCommits(t *testing.T) {
 			if name, ok := tips[commit]; ok {
 				t.Fatalf("%s is the tip of %s; the test needs a commit no branch or tag points at", commit, name)
 			}
-			fr, err := c.Fetch(testCtx(t), caps, commit)
+			pack, err := c.fetch(testCtx(t), caps, commit)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer fr.Pack.Close()
-			if len(fr.Shallow) != 1 || fr.Shallow[0] != commit {
-				t.Fatalf("shallow %v, want [%s]", fr.Shallow, commit)
-			}
-			snap, err := ReadSnapshot(fr.Pack, commit, SnapshotLimits{})
+			defer pack.Close()
+			snap, err := ReadSnapshot(pack, commit, SnapshotLimits{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -324,7 +323,7 @@ func TestFetchNonTipCommits(t *testing.T) {
 					ptrs++
 				}
 			}
-			t.Logf("%s: tree %s, %d entries, %d LFS pointers", commit[:8], snap.TreeID, len(snap.Entries), ptrs)
+			t.Logf("%s: %d entries, %d LFS pointers", commit[:8], len(snap.Entries), ptrs)
 		})
 	}
 }
@@ -340,12 +339,19 @@ func TestFetchSnapshotEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := ReadSnapshot(bytes.NewReader(fetchPack(t, commit)), commit, SnapshotLimits{})
+	direct, err := ReadSnapshot(bytes.NewReader(fetchPack(t, commit)), commit, SnapshotLimits{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.TreeID != ref.TreeID || len(snap.Entries) != len(ref.Entries) {
-		t.Fatalf("snapshots differ: %s/%d vs %s/%d", snap.TreeID, len(snap.Entries), ref.TreeID, len(ref.Entries))
+	if len(snap.Entries) == 0 || len(snap.Entries) != len(direct.Entries) {
+		t.Fatalf("%d entries from FetchSnapshot, %d from the pack read directly", len(snap.Entries), len(direct.Entries))
+	}
+	for i, a := range snap.Entries {
+		b := direct.Entries[i]
+		samePointer := (a.Pointer == nil) == (b.Pointer == nil) && (a.Pointer == nil || *a.Pointer == *b.Pointer)
+		if a.Path != b.Path || a.Kind != b.Kind || a.Executable != b.Executable || a.Size != b.Size || a.LinkTarget != b.LinkTarget || !samePointer {
+			t.Fatalf("entry %d differs: %s (%d bytes) and %s (%d bytes)", i, a.Path, a.Size, b.Path, b.Size)
+		}
 	}
 }
 

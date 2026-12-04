@@ -41,9 +41,9 @@ var ErrActivityTimeout = errors.New("no data received within the activity timeou
 
 // Default timeouts.
 const (
-	DefaultConnectTimeout  = 10 * time.Second
-	DefaultResponseTimeout = 2 * time.Minute
-	DefaultActivityTimeout = 30 * time.Second
+	defaultConnectTimeout  = 10 * time.Second
+	defaultResponseTimeout = 2 * time.Minute
+	defaultActivityTimeout = 30 * time.Second
 )
 
 // Timeouts bound one request. There is no total timeout: a download may take as long as it keeps
@@ -57,15 +57,7 @@ type Timeouts struct {
 
 // DefaultTimeouts returns the default response and activity timeouts.
 func DefaultTimeouts() Timeouts {
-	return Timeouts{Response: DefaultResponseTimeout, Activity: DefaultActivityTimeout}
-}
-
-// Validate reports whether both timeouts are positive.
-func (t Timeouts) Validate() error {
-	if t.Response <= 0 || t.Activity <= 0 {
-		return errors.New("timeouts must be positive")
-	}
-	return nil
+	return Timeouts{Response: defaultResponseTimeout, Activity: defaultActivityTimeout}
 }
 
 // BaseURL validates a URL that request paths are appended to and returns it without a trailing
@@ -103,8 +95,8 @@ func RefuseRedirect(req *http.Request, _ []*http.Request) error {
 // and the given redirect policy.
 func NewHTTPClient(checkRedirect func(req *http.Request, via []*http.Request) error) *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = (&net.Dialer{Timeout: DefaultConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
-	t.TLSHandshakeTimeout = DefaultConnectTimeout
+	t.DialContext = (&net.Dialer{Timeout: defaultConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
+	t.TLSHandshakeTimeout = defaultConnectTimeout
 	t.ExpectContinueTimeout = time.Second
 	return &http.Client{Transport: t, CheckRedirect: checkRedirect}
 }

@@ -10,12 +10,11 @@ const specOID = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e239
 
 func TestParsePointerSpecExamples(t *testing.T) {
 	tests := []struct {
-		name    string
-		data    string
-		version string
+		name string
+		data string
 	}{
-		{"v1 example from the specification", "version https://git-lfs.github.com/spec/v1\noid sha256:" + specOID + "\nsize 12345\n", VersionV1},
-		{"pre-release example from the specification", "version https://hawser.github.com/spec/v1\noid sha256:" + specOID + "\nsize 12345\n", VersionHawser},
+		{"v1 example from the specification", "version " + versionV1 + "\noid sha256:" + specOID + "\nsize 12345\n"},
+		{"pre-release example from the specification", "version " + versionHawser + "\noid sha256:" + specOID + "\nsize 12345\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -23,7 +22,7 @@ func TestParsePointerSpecExamples(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.Version != tt.version || p.OID != specOID || p.Size != 12345 || len(p.Extra) != 0 {
+			if p.OID != specOID || p.Size != 12345 {
 				t.Fatalf("unexpected pointer %+v", p)
 			}
 			if !LooksLikePointer([]byte(tt.data)) {
@@ -33,13 +32,14 @@ func TestParsePointerSpecExamples(t *testing.T) {
 	}
 }
 
-func TestParsePointerKeepsExtensionKeysInOrder(t *testing.T) {
+// Extension lines are part of the format: a pointer that has them, in order, is valid.
+func TestParsePointerAcceptsExtensionKeys(t *testing.T) {
 	data := "version https://git-lfs.github.com/spec/v1\next-0-foo sha256:" + specOID + "\noid sha256:" + specOID + "\nsize 0\nzzz last\n"
 	p, err := ParsePointer([]byte(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Size != 0 || len(p.Extra) != 2 || p.Extra[0].Key != "ext-0-foo" || p.Extra[1] != (KeyValue{"zzz", "last"}) {
+	if *p != (Pointer{OID: specOID, Size: 0}) {
 		t.Fatalf("unexpected pointer %+v", p)
 	}
 }
@@ -59,7 +59,7 @@ func TestParsePointerRejects(t *testing.T) {
 		{"exactly 1024 bytes", v1 + oid + "size 1\next-0-x " + strings.Repeat("a", 1024-len(v1)-len(oid)-len("size 1\next-0-x \n")) + "\n", "fewer than 1024"},
 		{"version not first", oid + v1 + "size 1\n", "first key must be version"},
 		{"unknown version", "version https://git-lfs.github.com/spec/v2\n" + oid + "size 1\n", "unsupported version"},
-		{"duplicate version", v1 + "version " + VersionV1 + "\n" + oid + "size 1\n", "duplicate version"},
+		{"duplicate version", v1 + "version " + versionV1 + "\n" + oid + "size 1\n", "duplicate version"},
 		{"uppercase key", v1 + oid + "Size 1\n", "outside [a-z0-9.-]"},
 		{"double space", v1 + "oid  sha256:" + specOID + "\nsize 1\n", "single space"},
 		{"empty value", v1 + oid + "size \n", "non-empty"},
@@ -86,8 +86,8 @@ func TestParsePointerRejects(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected an error")
 			}
-			if !errors.Is(err, ErrInvalidPointer) {
-				t.Fatalf("error does not wrap ErrInvalidPointer: %v", err)
+			if !errors.Is(err, errInvalidPointer) {
+				t.Fatalf("error does not wrap errInvalidPointer: %v", err)
 			}
 			if !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error %q does not contain %q", err, tt.want)

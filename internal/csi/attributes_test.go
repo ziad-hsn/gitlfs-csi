@@ -60,12 +60,12 @@ func TestParseVolumeAttributes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := goodContext()
 			tt.mutate(ctx)
-			got, err := ParseVolumeAttributes(ctx, tt.readonly)
+			got, err := parseVolumeAttributes(ctx, tt.readonly)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
-				if got.Repository != ctx[AttrRepository] || got.Revision != goodRev || got.PodNamespace != "ml" {
+				if got.Repository != ctx[attrRepository] || got.Revision != goodRev || got.PodNamespace != "ml" {
 					t.Fatalf("unexpected result %+v", got)
 				}
 				return
@@ -81,7 +81,7 @@ func TestParseVolumeAttributes(t *testing.T) {
 }
 
 func TestParseVolumeAttributesNilContext(t *testing.T) {
-	if _, err := ParseVolumeAttributes(nil, true); err == nil {
+	if _, err := parseVolumeAttributes(nil, true); err == nil {
 		t.Fatal("nil context must be rejected")
 	}
 }

@@ -1,6 +1,6 @@
 // Package gitproto is a client for the Git smart HTTP protocol, version 2, restricted to what a
-// read-only consumer of one pinned commit needs: capability discovery, ls-refs, and a fetch of a
-// single commit (any commit id the server will serve) with a history depth of one.
+// read-only consumer of one pinned commit needs: capability discovery and a fetch of a single
+// commit (any commit id the server will serve) with a history depth of one.
 //
 // It speaks HTTP only. It never starts a process, never falls back to protocol version 1, and
 // treats every deviation from the protocol as an error that names what was unexpected.

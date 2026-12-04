@@ -37,7 +37,7 @@ func TestOpen(t *testing.T) {
 		t.Errorf("root %q", s.root)
 	}
 	// Opening an existing store keeps its references.
-	tree := Tree{Repository: RepositoryID("https://git.example.test/team/models.git"), Commit: testCommit}
+	tree := Tree{Repository: repositoryID("https://git.example.test/team/models.git"), Commit: testCommit}
 	if err := s.AddReference("volume", tree); err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +100,8 @@ func TestOpenRejects(t *testing.T) {
 
 func TestRepositoryIDAndTreePath(t *testing.T) {
 	s := openStore(t)
-	a, b := RepositoryID("https://git.example.test/team/models.git"), RepositoryID("https://git.example.test/team/other.git")
-	if len(a) != 64 || a == b || a != RepositoryID("https://git.example.test/team/models.git") {
+	a, b := repositoryID("https://git.example.test/team/models.git"), repositoryID("https://git.example.test/team/other.git")
+	if len(a) != 64 || a == b || a != repositoryID("https://git.example.test/team/models.git") {
 		t.Fatalf("%q %q", a, b)
 	}
 	path, err := s.TreePath(Tree{Repository: a, Commit: testCommit})
@@ -126,7 +126,7 @@ func TestRepositoryIDAndTreePath(t *testing.T) {
 func TestTreeOf(t *testing.T) {
 	const url = "https://git.example.test/team/models.git"
 	tree, err := TreeOf(url, testCommit)
-	if err != nil || tree != (Tree{Repository: RepositoryID(url), Commit: testCommit}) {
+	if err != nil || tree != (Tree{Repository: repositoryID(url), Commit: testCommit}) {
 		t.Fatalf("%+v, %v", tree, err)
 	}
 	// Ensure fetches into the tree TreeOf names, whichever way the URL is spelled.

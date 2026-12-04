@@ -90,7 +90,7 @@ func mustRemove(t *testing.T, s *Store, volume string) {
 
 func TestReferences(t *testing.T) {
 	s := openStore(t)
-	a := Tree{Repository: RepositoryID("https://git.example.test/a.git"), Commit: testCommit}
+	a := Tree{Repository: repositoryID("https://git.example.test/a.git"), Commit: testCommit}
 	b := Tree{Repository: a.Repository, Commit: strings.Repeat("2", 40)}
 	if err := s.AddReference("volume", Tree{Repository: "x", Commit: testCommit}); err == nil {
 		t.Fatal("a reference to an invalid tree was recorded")

@@ -9,8 +9,8 @@ import (
 	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
-// Ref is one reference reported by ls-refs.
-type Ref struct {
+// ref is one reference reported by ls-refs.
+type ref struct {
 	Name string
 	// ID is the object the reference points to (40 hex).
 	ID string
@@ -20,8 +20,8 @@ type Ref struct {
 	Peeled string
 }
 
-// LsRefsOptions selects what ls-refs reports.
-type LsRefsOptions struct {
+// lsRefsOptions selects what ls-refs reports.
+type lsRefsOptions struct {
 	// Prefixes limits the output to references with one of these prefixes.
 	Prefixes []string
 	Peel     bool
@@ -30,9 +30,10 @@ type LsRefsOptions struct {
 
 const maxRefs = 100000
 
-// LsRefs lists references. Its result tells which refs point at a revision; it is not used to
-// choose one.
-func (c *Client) LsRefs(ctx context.Context, caps *Capabilities, opts LsRefsOptions) ([]Ref, error) {
+// lsRefs lists references. The client itself has no use for them: it fetches the commit it is
+// given. The tests use the list to check that a commit they fetch is one no branch or tag
+// points at.
+func (c *Client) lsRefs(ctx context.Context, caps *Capabilities, opts lsRefsOptions) ([]ref, error) {
 	const op = "ls-refs"
 	b, err := commandRequest(caps, "ls-refs")
 	if err != nil {
@@ -67,7 +68,7 @@ func (c *Client) LsRefs(ctx context.Context, caps *Capabilities, opts LsRefsOpti
 	defer body.Close()
 
 	pr := newPktReader(body)
-	var refs []Ref
+	var refs []ref
 	for {
 		p, err := pr.next()
 		if err != nil {
@@ -98,32 +99,32 @@ func (c *Client) LsRefs(ctx context.Context, caps *Capabilities, opts LsRefsOpti
 	return refs, nil
 }
 
-func parseRefLine(op, line string) (Ref, error) {
+func parseRefLine(op, line string) (ref, error) {
 	fields := strings.Split(line, " ")
 	if len(fields) < 2 {
-		return Ref{}, protocolErrorf("%s: ref line %q has no ref name", op, transport.Printable([]byte(line), 80))
+		return ref{}, protocolErrorf("%s: ref line %q has no ref name", op, transport.Printable([]byte(line), 80))
 	}
 	if !objectIDPattern.MatchString(fields[0]) {
-		return Ref{}, protocolErrorf("%s: ref line %q: %q is not a 40-hex object id", op, transport.Printable([]byte(line), 80), transport.Printable([]byte(fields[0]), 48))
+		return ref{}, protocolErrorf("%s: ref line %q: %q is not a 40-hex object id", op, transport.Printable([]byte(line), 80), transport.Printable([]byte(fields[0]), 48))
 	}
-	r := Ref{ID: fields[0], Name: fields[1]}
+	r := ref{ID: fields[0], Name: fields[1]}
 	if r.Name == "" || strings.ContainsAny(r.Name, "\x00") {
-		return Ref{}, protocolErrorf("%s: invalid ref name in %q", op, transport.Printable([]byte(line), 80))
+		return ref{}, protocolErrorf("%s: invalid ref name in %q", op, transport.Printable([]byte(line), 80))
 	}
 	for _, attr := range fields[2:] {
 		switch k, v, _ := strings.Cut(attr, ":"); k {
 		case "symref-target":
 			if v == "" {
-				return Ref{}, protocolErrorf("%s: empty symref-target for %s", op, r.Name)
+				return ref{}, protocolErrorf("%s: empty symref-target for %s", op, r.Name)
 			}
 			r.SymrefTarget = v
 		case "peeled":
 			if !objectIDPattern.MatchString(v) {
-				return Ref{}, protocolErrorf("%s: peeled value for %s is not a 40-hex object id", op, r.Name)
+				return ref{}, protocolErrorf("%s: peeled value for %s is not a 40-hex object id", op, r.Name)
 			}
 			r.Peeled = v
 		default:
-			return Ref{}, protocolErrorf("%s: unknown ref attribute %q on %s", op, transport.Printable([]byte(attr), 40), r.Name)
+			return ref{}, protocolErrorf("%s: unknown ref attribute %q on %s", op, transport.Printable([]byte(attr), 40), r.Name)
 		}
 	}
 	return r, nil

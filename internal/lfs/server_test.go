@@ -141,7 +141,8 @@ func TestEndpointComesFromTheRepository(t *testing.T) {
 
 func TestBatch(t *testing.T) {
 	objects := lfstest.Objects(t)
-	c := testClient(t, lfs.WithBatchSize(10))
+	c := testClient(t)
+	c.SetBatchSize(10)
 	requests := watch(c)
 	actions, err := c.Batch(testCtx(t), objects)
 	if err != nil {

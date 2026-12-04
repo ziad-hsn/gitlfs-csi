@@ -69,14 +69,9 @@ func TestCredentialsDoNotPrint(t *testing.T) {
 	}
 }
 
-func TestTimeoutsValidate(t *testing.T) {
-	if err := DefaultTimeouts().Validate(); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []Timeouts{{}, {Response: time.Second}, {Activity: time.Second}, {Response: -1, Activity: time.Second}} {
-		if bad.Validate() == nil {
-			t.Errorf("%+v accepted", bad)
-		}
+func TestDefaultTimeouts(t *testing.T) {
+	if d := DefaultTimeouts(); d.Response <= 0 || d.Activity <= 0 {
+		t.Fatalf("%+v: both must be positive", d)
 	}
 }
 
