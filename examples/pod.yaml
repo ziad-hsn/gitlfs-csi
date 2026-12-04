@@ -2,22 +2,23 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: reader
-  namespace: default
 spec:
+  # The ServiceAccount whose Secrets hold the credential for the repository.
+  serviceAccountName: git-reader
   containers:
     - name: reader
       image: busybox
-      command: ["ls", "-lR", "/models"]
+      command: ["ls", "-lR", "/project"]
       volumeMounts:
-        - name: models
-          mountPath: /models
+        - name: project
+          mountPath: /project
           readOnly: true
   volumes:
-    - name: models
+    - name: project
       csi:
         driver: gitlfs-csi
         readOnly: true
         volumeAttributes:
-          # The name of an LFSRepository, and the full id of the commit to mount.
-          repository: models
-          revision: 0123456789abcdef0123456789abcdef01234567
+          repository: https://git.example.com/team/project.git
+          # One of commit, branch and tag; or a commit together with the branch it has to be on.
+          commit: 0123456789abcdef0123456789abcdef01234567

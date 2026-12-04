@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,127 +20,140 @@ import (
 
 	csipb "github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	typedeventsv1 "k8s.io/client-go/kubernetes/typed/events/v1"
 	"k8s.io/client-go/tools/events"
 
+	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
+	"github.com/ziad-hsn/gitlfs-csi/internal/git/gittest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/kubetest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
-	"github.com/ziad-hsn/gitlfs-csi/internal/repository"
-	"github.com/ziad-hsn/gitlfs-csi/internal/repository/repositorytest"
-	"github.com/ziad-hsn/gitlfs-csi/internal/store"
-	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
+	"github.com/ziad-hsn/gitlfs-csi/internal/volumes"
 )
 
-// The Node tests mount trees, so the tests run in a mount namespace of their own where the
-// kernel allows one. They stop the API server that the Node tests start on first use.
+// The Node tests mount directories, so they run in a mount namespace of their own where the
+// kernel allows one. They run git, and they stop the API server that they start on first use.
 func TestMain(m *testing.M) {
+	gittest.Askpass()
 	mounttest.Enter()
 	code := m.Run()
 	if stopEvents != nil {
 		stopEvents()
 	}
-	if err := errors.Join(repositorytest.Stop(), removeFetchedStore()); err != nil {
-		fmt.Fprintln(os.Stderr, "cleaning up after the tests:", err)
+	if err := kubetest.Stop(); err != nil {
+		fmt.Fprintln(os.Stderr, "stopping the API server:", err)
 		code = 1
 	}
 	os.Exit(code)
 }
 
-var (
-	fetchedOnce sync.Once
-	fetched     *store.Store
-	fetchedRoot string
-	errFetched  error
+// counter counts the clones a store has ended.
+type counter struct {
+	done, failed atomic.Int32
+}
+
+func (c *counter) CloneDone(_ time.Duration, err error) {
+	c.done.Add(1)
+	if err != nil {
+		c.failed.Add(1)
+	}
+}
+
+// testStore is a store of volumes in a directory of its own.
+type testStore struct {
+	*volumes.Store
+	root   string
+	clones *counter
+}
+
+func openStore(t *testing.T) *testStore {
+	t.Helper()
+	s := &testStore{root: filepath.Join(t.TempDir(), "store"), clones: &counter{}}
+	var err error
+	if s.Store, err = volumes.Open(s.root, gittest.Runner(t, 0), volumes.WithRecorder(s.clones)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func digest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// referenced reports whether the store has a reference for a volume at a target path.
+func (s *testStore) referenced(t *testing.T, volumeID, target string) bool {
+	t.Helper()
+	_, err := os.Lstat(filepath.Join(s.root, "refs", digest(volumeID), digest(target)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+// empty fails the test unless the store holds nothing: no volume, no reference, no clone.
+func (s *testStore) empty(t *testing.T) {
+	t.Helper()
+	for _, dir := range []string{"volumes", "refs", "tmp"} {
+		if left := listing(t, filepath.Join(s.root, dir)); len(left) != 0 {
+			t.Fatalf("%s is not empty: %v", dir, left)
+		}
+	}
+}
+
+// The ServiceAccounts every namespace of the tests has.
+const (
+	// accountReader links to a Secret with the credential of the test server.
+	accountReader = "reader"
+	// accountPlain links to nothing.
+	accountPlain = "plain"
 )
 
-// fetchedStore returns a store that holds the tree of smallCommit already, and its directory. A
-// publish from it does not wait for a download, so the tests that need no fetch share it. Each
-// uses volume ids of its own. A volume the tests never unpublish keeps the tree in the store.
-func fetchedStore(t *testing.T) (*store.Store, string) {
+// testNamespace creates a namespace with the ServiceAccounts of the tests.
+func testNamespace(t *testing.T) string {
 	t.Helper()
-	gitURL, commit := mustEnv(t, "LFSCSI_TEST_GIT_URL"), smallCommit(t)
-	source := store.Repository{
-		GitURL:         gitURL,
-		GitCredentials: transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD")},
-		LFSCredentials: transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_LFS_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_LFS_PASSWORD")},
-	}
-	fetchedOnce.Do(func() {
-		if fetchedRoot, errFetched = os.MkdirTemp("", "store"); errFetched != nil {
-			return
-		}
-		if fetched, errFetched = store.Open(fetchedRoot); errFetched != nil {
-			return
-		}
-		tree, err := store.TreeOf(gitURL, commit)
-		if err != nil {
-			errFetched = err
-			return
-		}
-		if errFetched = fetched.AddReference("kept-by-the-tests", tree); errFetched != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		_, errFetched = fetched.Ensure(ctx, source, commit)
-	})
-	if errFetched != nil {
-		t.Fatal(errFetched)
-	}
-	return fetched, fetchedRoot
+	ns := kubetest.Namespace(t)
+	server := gittest.Credentials(t)[0]
+	createSecret(t, ns, "git-server", server.Username, server.Password, server.URL)
+	createAccount(t, ns, accountReader, "git-server")
+	createAccount(t, ns, accountPlain)
+	return ns
 }
 
-func removeFetchedStore() error {
-	if fetched != nil {
-		fetched.Close()
-	}
-	if fetchedRoot == "" {
-		return nil
-	}
-	return os.RemoveAll(fetchedRoot)
-}
-
-// The Node tests talk to a real Git server and a real LFS server. A missing variable is a
-// failure, not a skip.
-func mustEnv(t testing.TB, key string) string {
+// createSecret creates a Secret of type kubernetes.io/basic-auth that is for the given URLs.
+func createSecret(t *testing.T, namespace, name, username, password string, urls ...string) {
 	t.Helper()
-	v := os.Getenv(key)
-	if v == "" {
-		t.Fatalf("environment variable %s is required (tests use real servers)", key)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{}},
+		Type:       corev1.SecretTypeBasicAuth,
+		StringData: map[string]string{corev1.BasicAuthUsernameKey: username, corev1.BasicAuthPasswordKey: password},
 	}
-	return v
+	for i, u := range urls {
+		secret.Annotations[fmt.Sprintf("%s%d", credentials.AnnotationPrefix, i)] = u
+	}
+	if _, err := kubetest.Client(t).CoreV1().Secrets(namespace).Create(testCtx(t), secret, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// smallCommit is a commit of the test repository that is quick to fetch: one of the commits no
-// branch points at.
-func smallCommit(t testing.TB) string {
-	commit, _, _ := strings.Cut(mustEnv(t, "LFSCSI_TEST_NON_TIP_COMMITS"), ",")
-	return commit
-}
-
-// objects numbers the API objects of the tests, which share one API server.
-var objects atomic.Int64
-
-// testRepository creates an LFSRepository for the test repository that pods of the given
-// namespaces may mount, together with its two Secrets, and returns its name. The LFS endpoint is
-// left to the repository's own configuration.
-func testRepository(t *testing.T, namespaces ...string) string {
+// createAccount creates a ServiceAccount that links to the named Secrets.
+func createAccount(t *testing.T, namespace, name string, secrets ...string) {
 	t.Helper()
-	return createRepository(t, mustEnv(t, "LFSCSI_TEST_GIT_URL"), mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD"), namespaces...)
-}
-
-// createRepository creates an LFSRepository with the given Git URL and Git credentials, and the
-// LFS credentials of the test repository.
-func createRepository(t *testing.T, gitURL, gitUsername, gitPassword string, namespaces ...string) string {
-	t.Helper()
-	return repositorytest.CreateRepository(t, gitURL,
-		transport.Credentials{Username: gitUsername, Password: gitPassword},
-		transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_LFS_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_LFS_PASSWORD")},
-		namespaces...)
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	for _, s := range secrets {
+		account.Secrets = append(account.Secrets, corev1.ObjectReference{Name: s})
+	}
+	if _, err := kubetest.Client(t).CoreV1().ServiceAccounts(namespace).Create(testCtx(t), account, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // lockedBuffer collects the log of a service for a test to read.
@@ -169,17 +183,12 @@ var (
 )
 
 // testEvents returns a recorder that writes events to the API server of the tests, as the
-// driver's recorder writes them to the cluster's. The namespaces the tests put pods in exist.
+// driver's recorder writes them to the cluster's.
 func testEvents(t *testing.T) events.EventRecorder {
 	t.Helper()
-	config := repositorytest.Config(t)
+	client := kubetest.Client(t)
 	eventsOnce.Do(func() {
-		clientset, err := kubernetes.NewForConfig(config)
-		if err != nil {
-			errEvents = err
-			return
-		}
-		eventsClient = clientset.EventsV1()
+		eventsClient = client.EventsV1()
 		broadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: eventsClient})
 		ctx, cancel := context.WithCancel(context.Background())
 		if err := broadcaster.StartRecordingToSinkWithContext(ctx); err != nil {
@@ -195,9 +204,6 @@ func testEvents(t *testing.T) events.EventRecorder {
 	})
 	if errEvents != nil {
 		t.Fatal(errEvents)
-	}
-	for _, namespace := range []string{"ml", "batch", "other"} {
-		repositorytest.EnsureNamespace(t, namespace)
 	}
 	return recorder
 }
@@ -241,11 +247,14 @@ func waitForEvents(t *testing.T, namespace, pod string, reasons ...string) []eve
 	}
 }
 
+// pods numbers the pods of the tests.
+var pods atomic.Int64
+
 // forPod makes a publish request come from the pod with the given name instead of the one
 // publishRequest names, so that a test finds its own events.
 func forPod(req *csipb.NodePublishVolumeRequest, name string) *csipb.NodePublishVolumeRequest {
 	req.VolumeContext[ctxPodName] = name
-	req.VolumeContext[ctxPodUID] = fmt.Sprintf("%08x-0000-4000-8000-000000000000", objects.Add(1))
+	req.VolumeContext[ctxPodUID] = fmt.Sprintf("%08x-0000-4000-8000-000000000000", pods.Add(1))
 	return req
 }
 
@@ -266,21 +275,22 @@ func (w testLog) Write(p []byte) (int, error) {
 
 // startNode serves a Node service over the store and returns a client for it and the service.
 // The service logs to the test.
-func startNode(t *testing.T, s *store.Store, wait time.Duration) (csipb.NodeClient, *Node) {
+func startNode(t *testing.T, s *testStore, wait time.Duration) (csipb.NodeClient, *Node) {
 	t.Helper()
 	return startNodeLogging(t, s, wait, testLog{t})
 }
 
 // startNodeLogging is startNode with the service's log written to w.
-func startNodeLogging(t *testing.T, s *store.Store, wait time.Duration, w io.Writer) (csipb.NodeClient, *Node) {
+func startNodeLogging(t *testing.T, s *testStore, wait time.Duration, w io.Writer) (csipb.NodeClient, *Node) {
 	t.Helper()
+	log := slog.New(slog.NewTextHandler(w, nil))
 	node, err := NewNode(NodeOptions{
-		NodeID:       "node-1",
-		Store:        s,
-		Repositories: repository.NewReader(repositorytest.Client(t), repositorytest.Namespace),
-		PublishWait:  wait,
-		Log:          slog.New(slog.NewTextHandler(w, nil)),
-		Events:       testEvents(t),
+		NodeID:      "node-1",
+		Volumes:     s.Store,
+		Credentials: credentials.NewReader(kubetest.Client(t), log),
+		PublishWait: wait,
+		Log:         log,
+		Events:      testEvents(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -303,10 +313,18 @@ func targetPath(t *testing.T) string {
 	return target
 }
 
-// publishRequest is the request the kubelet sends for an inline ephemeral volume of a pod in
-// namespace.
-func publishRequest(volumeID, target, repo, revision, namespace string) *csipb.NodePublishVolumeRequest {
-	return &csipb.NodePublishVolumeRequest{
+// smallVolume returns the attributes of a volume that is quick to clone: a commit of the test
+// repository without files in LFS.
+func smallVolume(t testing.TB) map[string]string {
+	t.Helper()
+	repo := gittest.Repositories(t)[0]
+	return map[string]string{attrRepository: repo.URL, attrCommit: repo.NonTip[0]}
+}
+
+// publishRequest is the request the kubelet sends for an inline volume with the given
+// attributes, of a pod in namespace that runs as the ServiceAccount with the test credential.
+func publishRequest(volumeID, target, namespace string, attributes map[string]string) *csipb.NodePublishVolumeRequest {
+	req := &csipb.NodePublishVolumeRequest{
 		VolumeId:   volumeID,
 		TargetPath: target,
 		Readonly:   true,
@@ -315,27 +333,41 @@ func publishRequest(volumeID, target, repo, revision, namespace string) *csipb.N
 			AccessMode: &csipb.VolumeCapability_AccessMode{Mode: csipb.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
 		},
 		VolumeContext: map[string]string{
-			attrRepository: repo,
-			attrRevision:   revision,
-			ctxEphemeral:   "true",
-			ctxPodNS:       namespace,
-			ctxPodName:     "pod",
-			ctxPodUID:      "4c2c2d5c-6f0b-4a43-9d0e-1e2f3a4b5c6d",
-			ctxSAName:      "default",
+			"csi.storage.k8s.io/ephemeral": "true",
+			ctxPodNS:                       namespace,
+			ctxPodName:                     "pod",
+			ctxPodUID:                      "4c2c2d5c-6f0b-4a43-9d0e-1e2f3a4b5c6d",
+			ctxSAName:                      accountReader,
 		},
 	}
+	maps.Copy(req.VolumeContext, attributes)
+	return req
 }
 
-// referenced reports whether a volume has a reference in the store in root. The store names the
-// reference by the SHA-256 of the volume id.
-func referenced(t *testing.T, root, volumeID string) bool {
-	t.Helper()
-	sum := sha256.Sum256([]byte(volumeID))
-	_, err := os.Lstat(filepath.Join(root, "refs", hex.EncodeToString(sum[:])))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
+// persistent turns a request into the one the kubelet sends for a PersistentVolume that the
+// provisioner made for a claim with the access mode ReadOnlyMany: nothing but the mode says
+// that it is read-only.
+func persistent(req *csipb.NodePublishVolumeRequest) *csipb.NodePublishVolumeRequest {
+	req.Readonly = false
+	req.VolumeCapability.AccessMode.Mode = csipb.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY
+	req.VolumeContext["csi.storage.k8s.io/ephemeral"] = "false"
+	req.VolumeContext["storage.kubernetes.io/csiProvisionerIdentity"] = "1700000000000-1234-gitlfs-csi"
+	return req
+}
+
+// publish calls NodePublishVolume the way the kubelet does: again for as long as the answer is
+// ABORTED, here for ten minutes at most. It returns the last answer.
+func publish(node csipb.NodeClient, req *csipb.NodePublishVolumeRequest) error {
+	deadline := time.Now().Add(10 * time.Minute)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		_, err := node.NodePublishVolume(ctx, req)
+		cancel()
+		if status.Code(err) != codes.Aborted || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return err == nil
 }
 
 // listing returns one line per file below dir: its path, type and size.

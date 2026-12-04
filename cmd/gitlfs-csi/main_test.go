@@ -21,8 +21,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/ziad-hsn/gitlfs-csi/internal/git"
+	"github.com/ziad-hsn/gitlfs-csi/internal/git/gittest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/kubetest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
-	"github.com/ziad-hsn/gitlfs-csi/internal/repository/repositorytest"
 )
 
 // asDriver makes the test binary run as the driver itself: TestDriverRestart starts it that way
@@ -30,15 +32,17 @@ import (
 const asDriver = "LFSCSI_TEST_RUN_AS_DRIVER"
 
 // TestMain gives the tests a mount namespace where the kernel allows one, and stops the API
-// server they start.
+// server they start. Git starts the test binary as its askpass program, whether the binary runs
+// the tests or the driver.
 func TestMain(m *testing.M) {
+	gittest.Askpass()
 	if os.Getenv(asDriver) != "" {
 		main()
 		return
 	}
 	mounttest.Enter()
 	code := m.Run()
-	if err := repositorytest.Stop(); err != nil {
+	if err := kubetest.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "stopping the API server:", err)
 		code = 1
 	}
@@ -46,24 +50,30 @@ func TestMain(m *testing.M) {
 }
 
 func TestParseFlags(t *testing.T) {
-	valid := []string{"-endpoint=unix:///csi/csi.sock", "-node-id=node-1", "-store=/var/lib/gitlfs-csi", "-namespace=gitlfs-csi"}
+	valid := []string{"-endpoint=unix:///csi/csi.sock", "-node-id=node-1", "-store=/var/lib/gitlfs-csi"}
 	o, err := parseFlags(valid, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := options{
 		endpoint: "unix:///csi/csi.sock", nodeID: "node-1", driverName: "gitlfs-csi", storePath: "/var/lib/gitlfs-csi",
-		namespace: "gitlfs-csi", lfsConcurrency: 8, lfsAttempts: 8, publishWait: 90 * time.Second,
+		publishWait: 90 * time.Second,
 	}
 	if o != want || o.socketPath() != "/csi/csi.sock" {
 		t.Fatalf("got %+v, want %+v", o, want)
 	}
+	if user, err := o.user(); user != nil || err != nil {
+		t.Fatalf("without -git-user: %+v, %v", user, err)
+	}
 
-	all := append(valid[:len(valid):len(valid)], "-driver-name=lfs.csi.example.test", "-kubeconfig=/etc/kubeconfig", "-lfs-concurrency=4",
-		"-lfs-attempts=3", "-publish-wait=45s", "-metrics-address=:9090")
+	all := append(valid[:len(valid):len(valid)], "-driver-name=lfs.csi.example.test", "-kubeconfig=/etc/kubeconfig", "-git-user=65532:65534",
+		"-publish-wait=45s", "-metrics-address=:9090")
 	o, err = parseFlags(all, io.Discard)
-	if err != nil || o.driverName != "lfs.csi.example.test" || o.kubeconfig != "/etc/kubeconfig" || o.lfsConcurrency != 4 || o.lfsAttempts != 3 || o.publishWait != 45*time.Second || o.metricsAddress != ":9090" {
+	if err != nil || o.driverName != "lfs.csi.example.test" || o.kubeconfig != "/etc/kubeconfig" || o.publishWait != 45*time.Second || o.metricsAddress != ":9090" {
 		t.Fatalf("%+v, %v", o, err)
+	}
+	if user, err := o.user(); err != nil || user == nil || *user != (git.User{UID: 65532, GID: 65534}) {
+		t.Fatalf("-git-user: %+v, %v", user, err)
 	}
 
 	// -version needs nothing else.
@@ -102,10 +112,12 @@ func TestParseFlags(t *testing.T) {
 		{"empty driver name", append(replace("store", "/s"), "-driver-name="), "-driver-name"},
 		{"no store", replace("store", "-"), "-store"},
 		{"relative store", replace("store", "var/lib/store"), "-store"},
-		{"no namespace", replace("namespace", "-"), "-namespace"},
-		{"namespace in upper case", replace("namespace", "Driver"), "-namespace"},
-		{"no concurrency", append(replace("store", "/s"), "-lfs-concurrency=0"), "-lfs-concurrency"},
-		{"no attempts", append(replace("store", "/s"), "-lfs-attempts=0"), "-lfs-attempts"},
+		{"git user by name", append(replace("store", "/s"), "-git-user=git:git"), "-git-user"},
+		{"git user without a group", append(replace("store", "/s"), "-git-user=65532"), "-git-user"},
+		{"git user below zero", append(replace("store", "/s"), "-git-user=-1:65532"), "-git-user"},
+		{"git user beyond 32 bits", append(replace("store", "/s"), "-git-user=4294967296:1"), "-git-user"},
+		{"a flag of the driver's own LFS client", append(replace("store", "/s"), "-lfs-concurrency=4"), "-lfs-concurrency"},
+		{"the namespace flag", append(replace("store", "/s"), "-namespace=gitlfs-csi"), "-namespace"},
 		{"no publish wait", append(replace("store", "/s"), "-publish-wait=0s"), "-publish-wait"},
 		{"publish wait as long as the kubelet's", append(replace("store", "/s"), "-publish-wait=2m"), "-publish-wait"},
 		{"publish wait not a duration", append(replace("store", "/s"), "-publish-wait=soon"), "-publish-wait"},
@@ -147,14 +159,11 @@ func testOptions(t *testing.T) options {
 	}
 	t.Cleanup(func() { os.RemoveAll(socketDir) })
 	return options{
-		endpoint:       "unix://" + filepath.Join(socketDir, "csi.sock"),
-		nodeID:         "node-1",
-		driverName:     "gitlfs-csi",
-		storePath:      filepath.Join(t.TempDir(), "store"),
-		namespace:      repositorytest.Namespace,
-		lfsConcurrency: 2,
-		lfsAttempts:    2,
-		publishWait:    time.Minute,
+		endpoint:    "unix://" + filepath.Join(socketDir, "csi.sock"),
+		nodeID:      "node-1",
+		driverName:  "gitlfs-csi",
+		storePath:   filepath.Join(t.TempDir(), "store"),
+		publishWait: time.Minute,
 	}
 }
 
@@ -172,7 +181,7 @@ func freeAddress(t *testing.T) string {
 func TestRun(t *testing.T) {
 	o := testOptions(t)
 	o.metricsAddress = freeAddress(t)
-	config := repositorytest.Config(t)
+	config := kubetest.Config(t)
 
 	// A socket that an earlier run left behind is in the way.
 	stale, err := net.Listen("unix", o.socketPath())
@@ -230,7 +239,7 @@ func TestRun(t *testing.T) {
 		`gitlfs_csi_build_info{version="` + version + `"} 1`,
 		`grpc_server_handled_total{grpc_code="OK",grpc_method="Probe",grpc_service="csi.v1.Identity",grpc_type="unary"} 1`,
 		`grpc_server_handled_total{grpc_code="OK",grpc_method="NodePublishVolume",grpc_service="csi.v1.Node",grpc_type="unary"} 0`,
-		"gitlfs_csi_store_trees 0",
+		"gitlfs_csi_store_volumes 0",
 	} {
 		if !strings.Contains(string(scraped), series+"\n") {
 			t.Errorf("the metrics lack %s", series)
@@ -263,7 +272,7 @@ func TestRun(t *testing.T) {
 
 // What stops the driver from starting is reported at once.
 func TestRunFails(t *testing.T) {
-	config := repositorytest.Config(t)
+	config := kubetest.Config(t)
 	log := slog.New(slog.DiscardHandler)
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {

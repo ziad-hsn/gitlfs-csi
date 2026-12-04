@@ -14,8 +14,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-
-	"github.com/ziad-hsn/gitlfs-csi/internal/store"
 )
 
 // serve runs a gRPC server with the registered services on a Unix socket and returns a
@@ -49,17 +47,6 @@ func serve(t *testing.T, register func(*grpc.Server)) *grpc.ClientConn {
 	return conn
 }
 
-func openStore(t *testing.T) (*store.Store, string) {
-	t.Helper()
-	root := filepath.Join(t.TempDir(), "store")
-	s, err := store.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	return s, root
-}
-
 func testCtx(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -68,7 +55,7 @@ func testCtx(t *testing.T) context.Context {
 }
 
 func TestNewIdentity(t *testing.T) {
-	s, _ := openStore(t)
+	s := openStore(t)
 	for _, name := range []string{"gitlfs-csi", "csi.example.org", "a", "A1", strings.Repeat("a", 63)} {
 		if _, err := NewIdentity(name, "1.0.0", s); err != nil {
 			t.Errorf("%q: %v", name, err)
@@ -85,7 +72,7 @@ func TestNewIdentity(t *testing.T) {
 }
 
 func TestIdentity(t *testing.T) {
-	s, root := openStore(t)
+	s := openStore(t)
 	identity, err := NewIdentity("gitlfs-csi", "1.2.3", s)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +93,7 @@ func TestIdentity(t *testing.T) {
 	}
 
 	// Moving the directory away stops every user, root included.
-	tmp, away := filepath.Join(root, "tmp", "objects"), filepath.Join(root, "tmp", "away")
+	tmp, away := filepath.Join(s.root, "tmp"), filepath.Join(s.root, "away")
 	if err := os.Rename(tmp, away); err != nil {
 		t.Fatal(err)
 	}

@@ -325,6 +325,21 @@ func (s *Server) answer(req request) (string, error) {
 	return best.username, nil
 }
 
+// Program runs the askpass program if the process was started as one: by git, with the question
+// as its only argument and the server's socket in the environment. It reports whether it was,
+// and then the status to exit with. Any binary that is to be named as the askpass program calls
+// it before anything else.
+func Program(args []string, stdout, stderr io.Writer) (ran bool, status int) {
+	if os.Getenv(EnvSocket) == "" || len(args) != 2 {
+		return false, 0
+	}
+	if err := Ask(args[1], stdout); err != nil {
+		fmt.Fprintln(stderr, err)
+		return true, 1
+	}
+	return true, 0
+}
+
 // Ask is the askpass program: it sends the question git passed as its argument to the server
 // named in the environment and writes the answer, followed by a newline, to out.
 func Ask(prompt string, out io.Writer) error {

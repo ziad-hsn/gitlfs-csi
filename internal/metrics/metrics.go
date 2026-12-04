@@ -13,7 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 
-	"github.com/ziad-hsn/gitlfs-csi/internal/store"
+	"github.com/ziad-hsn/gitlfs-csi/internal/volumes"
 )
 
 // namespace starts the name of every metric of the driver itself.
@@ -25,16 +25,14 @@ const (
 	resultFailure = "failure"
 )
 
-// Metrics holds the driver's metrics and the registry they are in. A store reports its fetches
-// to it, and a gRPC server its calls.
+// Metrics holds the driver's metrics and the registry they are in. The store of volumes reports
+// its clones to it, and a gRPC server its calls.
 type Metrics struct {
 	registry *prometheus.Registry
 	log      *slog.Logger
 
-	received prometheus.Counter
-	objects  prometheus.Counter
-	fetches  *prometheus.HistogramVec
-	calls    *grpcprom.ServerMetrics
+	clones *prometheus.HistogramVec
+	calls  *grpcprom.ServerMetrics
 }
 
 // New returns the metrics of a driver of the given version. Failures to produce a metric at a
@@ -46,18 +44,10 @@ func New(version string, log *slog.Logger) (*Metrics, error) {
 	m := &Metrics{
 		registry: prometheus.NewRegistry(),
 		log:      log,
-		received: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: namespace, Subsystem: "lfs", Name: "received_bytes_total",
-			Help: "Bytes of LFS object content received from LFS servers and written to the store.",
-		}),
-		objects: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: namespace, Subsystem: "lfs", Name: "downloaded_objects_total",
-			Help: "LFS objects downloaded completely and verified.",
-		}),
-		fetches: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: namespace, Name: "fetch_duration_seconds",
-			Help: "Time the fetch of one commit took, until its tree was complete or the fetch failed.",
-			// 1 s to 4096 s: a commit of small files takes seconds, one of large models an hour.
+		clones: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: namespace, Name: "clone_duration_seconds",
+			Help: "Time the clone of one volume took, until its files were complete or the clone failed.",
+			// 1 s to 4096 s: a commit of small files takes seconds, one with many large files an hour.
 			Buckets: prometheus.ExponentialBuckets(1, 2, 13),
 		}, []string{"result"}),
 		calls: grpcprom.NewServerMetrics(),
@@ -69,7 +59,7 @@ func New(version string, log *slog.Logger) (*Metrics, error) {
 	})
 	build.Set(1)
 	for _, c := range []prometheus.Collector{
-		m.received, m.objects, m.fetches, m.calls, build,
+		m.clones, m.calls, build,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	} {
 		if err := m.registry.Register(c); err != nil {
@@ -77,42 +67,30 @@ func New(version string, log *slog.Logger) (*Metrics, error) {
 		}
 	}
 	// Both results exist from the start, so the first failure is an increase and not a new series.
-	m.fetches.WithLabelValues(resultSuccess)
-	m.fetches.WithLabelValues(resultFailure)
+	m.clones.WithLabelValues(resultSuccess)
+	m.clones.WithLabelValues(resultFailure)
 	return m, nil
 }
 
-// Received counts content of LFS objects that has arrived.
-func (m *Metrics) Received(bytes int) { m.received.Add(float64(bytes)) }
-
-// Downloaded counts one LFS object that is complete.
-func (m *Metrics) Downloaded() { m.objects.Inc() }
-
-// FetchDone records how long the fetch of a commit took and whether it failed.
-func (m *Metrics) FetchDone(took time.Duration, err error) {
+// CloneDone records how long the clone of a volume took and whether it failed.
+func (m *Metrics) CloneDone(took time.Duration, err error) {
 	result := resultSuccess
 	if err != nil {
 		result = resultFailure
 	}
-	m.fetches.WithLabelValues(result).Observe(took.Seconds())
+	m.clones.WithLabelValues(result).Observe(took.Seconds())
 }
 
-// Usage is the part of a store the metrics read.
+// Usage is the part of the store of volumes the metrics read.
 type Usage interface {
-	Usage() (store.Usage, error)
+	Usage() (volumes.Usage, error)
 }
 
-// WatchStore adds gauges for what a store holds. They are read from the store at every scrape.
+// WatchStore adds a gauge for what the store holds. It is read from the store at every scrape.
 func (m *Metrics) WatchStore(s Usage) error {
-	gauge := func(name, help string) *prometheus.Desc {
-		return prometheus.NewDesc(prometheus.BuildFQName(namespace, "store", name), help, nil, nil)
-	}
 	return m.registry.Register(&storeCollector{
-		store:       s,
-		objects:     gauge("objects", "LFS objects in the store."),
-		objectBytes: gauge("object_bytes", "Sum of the sizes of the LFS objects in the store."),
-		trees:       gauge("trees", "Complete trees in the store, one per repository and commit."),
-		volumes:     gauge("volumes", "Volumes that keep a tree in the store."),
+		store:   s,
+		volumes: prometheus.NewDesc(prometheus.BuildFQName(namespace, "store", "volumes"), "Volumes whose files are on the node.", nil, nil),
 	})
 }
 
@@ -136,33 +114,19 @@ func (m *Metrics) Handler() http.Handler {
 	})
 }
 
-// storeCollector reads the usage of a store when the metrics are collected.
+// storeCollector reads the usage of the store when the metrics are collected.
 type storeCollector struct {
-	store                                Usage
-	objects, objectBytes, trees, volumes *prometheus.Desc
+	store   Usage
+	volumes *prometheus.Desc
 }
 
-func (c *storeCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- c.objects
-	ch <- c.objectBytes
-	ch <- c.trees
-	ch <- c.volumes
-}
+func (c *storeCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.volumes }
 
 func (c *storeCollector) Collect(ch chan<- prometheus.Metric) {
 	u, err := c.store.Usage()
 	if err != nil {
-		for _, desc := range []*prometheus.Desc{c.objects, c.objectBytes, c.trees, c.volumes} {
-			ch <- prometheus.NewInvalidMetric(desc, err)
-		}
+		ch <- prometheus.NewInvalidMetric(c.volumes, err)
 		return
 	}
-	for desc, value := range map[*prometheus.Desc]float64{
-		c.objects:     float64(u.Objects),
-		c.objectBytes: float64(u.ObjectBytes),
-		c.trees:       float64(u.Trees),
-		c.volumes:     float64(u.Volumes),
-	} {
-		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value)
-	}
+	ch <- prometheus.MustNewConstMetric(c.volumes, prometheus.GaugeValue, float64(u.Volumes))
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,17 +12,18 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/ziad-hsn/gitlfs-csi/internal/git/gittest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
-	"github.com/ziad-hsn/gitlfs-csi/internal/store"
 )
 
 func unpublishRequest(volumeID, target string) *csipb.NodeUnpublishVolumeRequest {
 	return &csipb.NodeUnpublishVolumeRequest{VolumeId: volumeID, TargetPath: target}
 }
 
-// gone checks that nothing is left of a volume: no mount, no target directory, no reference.
-func gone(t *testing.T, root, volumeID, target string) {
+// gone checks that nothing is left of a volume at a target path: no mount, no target
+// directory, no reference.
+func gone(t *testing.T, s *testStore, volumeID, target string) {
 	t.Helper()
 	if got := mounttest.Count(t, target); got != 0 {
 		t.Fatalf("%d mounts left at the target", got)
@@ -29,17 +31,21 @@ func gone(t *testing.T, root, volumeID, target string) {
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the target is still there: %v", err)
 	}
-	if referenced(t, root, volumeID) {
+	if s.referenced(t, volumeID, target) {
 		t.Fatal("the volume still has its reference")
 	}
 }
 
 func TestNodeUnpublishVolume(t *testing.T) {
-	s, root := fetchedStore(t)
+	s := openStore(t)
 	node, _ := startNode(t, s, time.Minute)
+	ns := testNamespace(t)
 	target := targetPath(t)
-	commit := smallCommit(t)
-	if _, err := node.NodePublishVolume(testCtx(t), publishRequest("unpublish-1", target, testRepository(t, "ml"), commit, "ml")); err != nil {
+	if _, err := node.NodePublishVolume(testCtx(t), publishRequest("unpublish-1", target, ns, smallVolume(t))); err != nil {
+		t.Fatal(err)
+	}
+	other := targetPath(t)
+	if _, err := node.NodePublishVolume(testCtx(t), publishRequest("unpublish-other", other, ns, smallVolume(t))); err != nil {
 		t.Fatal(err)
 	}
 	req := unpublishRequest("unpublish-1", target)
@@ -56,26 +62,20 @@ func TestNodeUnpublishVolume(t *testing.T) {
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("want FAILED_PRECONDITION for a volume in use, got %v", err)
 	}
-	if got := mounttest.Count(t, target); got != 1 || !referenced(t, root, "unpublish-1") {
+	if got := mounttest.Count(t, target); got != 1 || !s.referenced(t, "unpublish-1", target) {
 		t.Fatalf("after the refused call: %d mounts, want 1 and a reference", got)
 	}
 
 	if _, err := node.NodeUnpublishVolume(testCtx(t), req); err != nil {
 		t.Fatal(err)
 	}
-	gone(t, root, "unpublish-1", target)
-
-	// Another volume still uses the tree, so the tree stays.
-	tree, err := store.TreeOf(mustEnv(t, "LFSCSI_TEST_GIT_URL"), commit)
-	if err != nil {
-		t.Fatal(err)
+	gone(t, s, "unpublish-1", target)
+	if _, cloned := s.Tree("unpublish-1"); cloned {
+		t.Fatal("the files of the volume stayed after its only reference")
 	}
-	treeDir, err := s.TreePath(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if entries := listing(t, treeDir); len(entries) == 0 {
-		t.Fatal("the tree another volume uses is gone")
+	// The other volume is untouched.
+	if _, cloned := s.Tree("unpublish-other"); !cloned || len(listing(t, other)) == 0 {
+		t.Fatal("another volume lost its files")
 	}
 
 	// The kubelet repeats a call whose answer it did not get.
@@ -91,13 +91,9 @@ func TestNodeUnpublishVolume(t *testing.T) {
 // What a volume has left differs with how far its publish got and what happened to the node
 // since. Each state unpublishes to nothing.
 func TestNodeUnpublishVolumePartlyGone(t *testing.T) {
-	s, root := fetchedStore(t)
+	s := openStore(t)
 	node, _ := startNode(t, s, time.Minute)
-	repo, commit := testRepository(t, "ml"), smallCommit(t)
-	tree, err := store.TreeOf(mustEnv(t, "LFSCSI_TEST_GIT_URL"), commit)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ns := testNamespace(t)
 
 	for name, prepare := range map[string]func(t *testing.T, volumeID, target string){
 		// The node restarted: mounts do not survive that, directories and references do.
@@ -112,43 +108,74 @@ func TestNodeUnpublishVolumePartlyGone(t *testing.T) {
 			}
 		},
 		// An earlier unpublish got as far as dropping the reference.
-		"reference lost": func(t *testing.T, volumeID, _ string) {
-			if err := s.RemoveReference(volumeID); err != nil {
+		"reference lost": func(t *testing.T, volumeID, target string) {
+			if err := s.RemoveReference(volumeID, target); err != nil {
 				t.Fatal(err)
 			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			volumeID, target := "partly-gone", targetPath(t)
-			if _, err := node.NodePublishVolume(testCtx(t), publishRequest(volumeID, target, repo, commit, "ml")); err != nil {
+			if _, err := node.NodePublishVolume(testCtx(t), publishRequest(volumeID, target, ns, smallVolume(t))); err != nil {
 				t.Fatal(err)
 			}
 			prepare(t, volumeID, target)
 			if _, err := node.NodeUnpublishVolume(testCtx(t), unpublishRequest(volumeID, target)); err != nil {
 				t.Fatal(err)
 			}
-			gone(t, root, volumeID, target)
+			gone(t, s, volumeID, target)
+			s.empty(t)
 		})
 	}
 
 	// A publish that answered ABORTED left a reference and nothing else.
 	t.Run("never mounted", func(t *testing.T) {
 		volumeID, target := "never-mounted", targetPath(t)
-		if err := s.AddReference(volumeID, tree); err != nil {
+		if err := s.AddReference(volumeID, target); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := node.NodeUnpublishVolume(testCtx(t), unpublishRequest(volumeID, target)); err != nil {
 			t.Fatal(err)
 		}
-		gone(t, root, volumeID, target)
+		gone(t, s, volumeID, target)
+		s.empty(t)
 	})
 }
 
+// A volume that is unpublished while it is being cloned does not go on being cloned.
+func TestNodeUnpublishVolumeStopsTheClone(t *testing.T) {
+	s := openStore(t)
+	node, _ := startNode(t, s, 500*time.Millisecond)
+	ns := testNamespace(t)
+	target := targetPath(t)
+	// A server that takes the connection and never answers.
+	attributes := map[string]string{attrRepository: gittest.SilentServer(t), attrCommit: strings.Repeat("ab", 20)}
+	_, err := node.NodePublishVolume(testCtx(t), publishRequest("stopped-1", target, ns, attributes))
+	if status.Code(err) != codes.Aborted {
+		t.Fatalf("want ABORTED while the clone waits for the server, got %v", err)
+	}
+	if got := s.clones.done.Load(); got != 0 {
+		t.Fatalf("%d clones ended before the unpublish", got)
+	}
+	if _, err := node.NodeUnpublishVolume(testCtx(t), unpublishRequest("stopped-1", target)); err != nil {
+		t.Fatal(err)
+	}
+	gone(t, s, "stopped-1", target)
+	deadline := time.Now().Add(30 * time.Second)
+	for s.clones.failed.Load() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the clone went on after its volume was unpublished")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.empty(t)
+}
+
 func TestNodeUnpublishVolumeRejects(t *testing.T) {
-	s, root := fetchedStore(t)
+	s := openStore(t)
 	node, service := startNode(t, s, time.Minute)
 	target := targetPath(t)
-	if _, err := node.NodePublishVolume(testCtx(t), publishRequest("unpublish-rejected", target, testRepository(t, "ml"), smallCommit(t), "ml")); err != nil {
+	if _, err := node.NodePublishVolume(testCtx(t), publishRequest("unpublish-rejected", target, testNamespace(t), smallVolume(t))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -162,8 +189,8 @@ func TestNodeUnpublishVolumeRejects(t *testing.T) {
 		}
 	}
 
-	// Two calls for one volume do not run at the same time.
-	release, ok := service.claim("unpublish-rejected")
+	// Two calls for one volume at one target path do not run at the same time.
+	release, ok := service.claim("unpublish-rejected", target)
 	if !ok {
 		t.Fatal("the volume is taken while no call runs")
 	}
@@ -174,7 +201,7 @@ func TestNodeUnpublishVolumeRejects(t *testing.T) {
 	}
 
 	// None of the refused calls touched the volume.
-	if got := mounttest.Count(t, target); got != 1 || !referenced(t, root, "unpublish-rejected") {
+	if got := mounttest.Count(t, target); got != 1 || !s.referenced(t, "unpublish-rejected", target) {
 		t.Fatalf("after the refused calls: %d mounts, want 1 and a reference", got)
 	}
 }

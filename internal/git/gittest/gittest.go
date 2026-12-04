@@ -3,7 +3,6 @@
 package gittest
 
 import (
-	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
@@ -21,14 +20,9 @@ import (
 // question as its only argument and the server's socket in the environment: it answers and
 // exits. Otherwise it returns. Call it first in TestMain.
 func Askpass() {
-	if os.Getenv(askpass.EnvSocket) == "" || len(os.Args) != 2 {
-		return
+	if ran, status := askpass.Program(os.Args, os.Stdout, os.Stderr); ran {
+		os.Exit(status)
 	}
-	if err := askpass.Ask(os.Args[1], os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	os.Exit(0)
 }
 
 // Main runs the tests of a package whose tests run git and need nothing else set up. It does

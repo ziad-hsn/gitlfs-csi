@@ -10,8 +10,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
-
-	"github.com/ziad-hsn/gitlfs-csi/internal/store"
 )
 
 // driverNamePattern is the CSI rule for a plugin name: at most 63 characters, alphanumeric at
@@ -23,11 +21,16 @@ type Identity struct {
 	csipb.UnimplementedIdentityServer
 	name    string
 	version string
-	store   *store.Store
+	store   Writable
+}
+
+// Writable is the part of the store of volumes that tells whether the driver can work.
+type Writable interface {
+	CheckWritable() error
 }
 
 // NewIdentity returns the Identity service of a driver with the given name and version.
-func NewIdentity(name, version string, s *store.Store) (*Identity, error) {
+func NewIdentity(name, version string, s Writable) (*Identity, error) {
 	if !driverNamePattern.MatchString(name) {
 		return nil, fmt.Errorf("driver name %q is not a valid CSI plugin name", name)
 	}

@@ -140,7 +140,7 @@ func (s *Store) Close() {
 func (s *Store) CheckWritable() error {
 	f, err := os.CreateTemp(filepath.Join(s.root, tmpDir), "probe-")
 	if err != nil {
-		return fmt.Errorf("volumes: %w", err)
+		return fmt.Errorf("volumes: the store is not writable: %w", err)
 	}
 	return errors.Join(f.Close(), os.Remove(f.Name()))
 }

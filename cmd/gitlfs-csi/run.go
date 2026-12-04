@@ -9,22 +9,23 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"syscall"
 	"time"
 
 	csipb "github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ziad-hsn/gitlfs-csi/internal/askpass"
+	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
 	"github.com/ziad-hsn/gitlfs-csi/internal/csi"
-	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
+	"github.com/ziad-hsn/gitlfs-csi/internal/git"
 	"github.com/ziad-hsn/gitlfs-csi/internal/metrics"
-	"github.com/ziad-hsn/gitlfs-csi/internal/repository"
-	"github.com/ziad-hsn/gitlfs-csi/internal/store"
+	"github.com/ziad-hsn/gitlfs-csi/internal/volumes"
 )
 
 // stopWait is how long calls that are running get to finish once the driver has been told to
@@ -34,15 +35,34 @@ const stopWait = 20 * time.Second
 // run serves the CSI services and the metrics until ctx ends or one of the servers fails.
 //
 // When ctx ends, the driver accepts no more calls, lets the running ones finish for a while and
-// then closes the store, which stops the fetches. What they have downloaded stays, and the
-// fetches of the next start continue from it.
+// then closes the store, which stops the clones. A clone that was stopped starts again when the
+// kubelet next calls for its volume.
 func run(ctx context.Context, o options, config *rest.Config, log *slog.Logger) error {
 	m, err := metrics.New(version, log)
 	if err != nil {
 		return err
 	}
-	s, err := store.Open(o.storePath, store.WithRecorder(m),
-		store.WithLFSOptions(lfs.WithConcurrency(o.lfsConcurrency), lfs.WithAttempts(o.lfsAttempts)))
+	user, err := o.user()
+	if err != nil {
+		return err
+	}
+	// What git writes is read by the pods that mount it, whatever umask the driver was started
+	// with.
+	syscall.Umask(0o022)
+	answers, closeAnswers, err := listenAskpass(user)
+	if err != nil {
+		return err
+	}
+	defer closeAnswers()
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	runner, err := git.New(git.Options{User: user, Askpass: answers, AskpassProgram: self, Log: log})
+	if err != nil {
+		return err
+	}
+	s, err := volumes.Open(o.storePath, runner, volumes.WithRecorder(m))
 	if err != nil {
 		return err
 	}
@@ -51,14 +71,6 @@ func run(ctx context.Context, o options, config *rest.Config, log *slog.Logger) 
 		return err
 	}
 
-	scheme := runtime.NewScheme()
-	if err := errors.Join(corev1.AddToScheme(scheme), repository.AddToScheme(scheme)); err != nil {
-		return err
-	}
-	reader, err := client.New(config, client.Options{Scheme: scheme})
-	if err != nil {
-		return err
-	}
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return err
@@ -74,12 +86,12 @@ func run(ctx context.Context, o options, config *rest.Config, log *slog.Logger) 
 		return err
 	}
 	node, err := csi.NewNode(csi.NodeOptions{
-		NodeID:       o.nodeID,
-		Store:        s,
-		Repositories: repository.NewReader(reader, o.namespace),
-		PublishWait:  o.publishWait,
-		Log:          log,
-		Events:       broadcaster.NewRecorder(scheme, o.driverName),
+		NodeID:      o.nodeID,
+		Volumes:     s,
+		Credentials: credentials.NewReader(clientset, log),
+		PublishWait: o.publishWait,
+		Log:         log,
+		Events:      broadcaster.NewRecorder(scheme.Scheme, o.driverName),
 	})
 	if err != nil {
 		return err
@@ -123,7 +135,7 @@ func run(ctx context.Context, o options, config *rest.Config, log *slog.Logger) 
 	select {
 	case <-graceful:
 	case <-time.After(stopWait):
-		// The calls that are left wait for fetches; the kubelet calls again after the restart.
+		// The calls that are left wait for clones; the kubelet calls again after the restart.
 		server.Stop()
 	}
 	if metricsServer != nil {
@@ -134,6 +146,36 @@ func run(ctx context.Context, o options, config *rest.Config, log *slog.Logger) 
 		}
 	}
 	return err
+}
+
+// listenAskpass starts the server that answers git's questions for credentials, on a socket in
+// a new directory that git, as the user it runs as, can reach and no other user can connect
+// to. The returned function stops the server and removes the directory.
+func listenAskpass(user *git.User) (*askpass.Server, func(), error) {
+	dir, err := os.MkdirTemp("", "gitlfs-csi-")
+	if err != nil {
+		return nil, nil, err
+	}
+	socket := filepath.Join(dir, "askpass.sock")
+	server, err := askpass.Listen(socket)
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, nil, err
+	}
+	stop := func() {
+		server.Close()
+		os.RemoveAll(dir)
+	}
+	// Others may pass through the directory; only the owner of the socket may connect to it.
+	err = errors.Join(os.Chmod(dir, 0o711), os.Chmod(socket, 0o600))
+	if err == nil && user != nil {
+		err = os.Chown(socket, int(user.UID), int(user.GID))
+	}
+	if err != nil {
+		stop()
+		return nil, nil, err
+	}
+	return server, stop, nil
 }
 
 // listen opens the Unix socket of the CSI services. A socket that an earlier run of the driver

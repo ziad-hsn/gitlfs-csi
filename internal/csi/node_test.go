@@ -11,18 +11,19 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/ziad-hsn/gitlfs-csi/internal/repository"
+	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
 )
 
-func TestNewNode(t *testing.T) {
-	s, _ := openStore(t)
+func nodeOptions(t *testing.T) NodeOptions {
+	t.Helper()
+	log := slog.New(slog.DiscardHandler)
 	// The constructor only keeps the reader.
-	reader := repository.NewReader(nil, "driver")
-	valid := func() NodeOptions {
-		return NodeOptions{NodeID: "node-1", Store: s, Repositories: reader, PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler), Events: noEvents{t}}
-	}
+	return NodeOptions{NodeID: "node-1", Volumes: openStore(t).Store, Credentials: credentials.NewReader(nil, log), PublishWait: time.Minute, Log: log, Events: noEvents{t}}
+}
+
+func TestNewNode(t *testing.T) {
 	for _, id := range []string{"node-1", "n", strings.Repeat("n", 256)} {
-		o := valid()
+		o := nodeOptions(t)
 		o.NodeID = id
 		if _, err := NewNode(o); err != nil {
 			t.Errorf("%d-byte id: %v", len(id), err)
@@ -31,14 +32,14 @@ func TestNewNode(t *testing.T) {
 	for name, mutate := range map[string]func(*NodeOptions){
 		"empty node id":     func(o *NodeOptions) { o.NodeID = "" },
 		"node id too long":  func(o *NodeOptions) { o.NodeID = strings.Repeat("n", 257) },
-		"no store":          func(o *NodeOptions) { o.Store = nil },
-		"no reader":         func(o *NodeOptions) { o.Repositories = nil },
+		"no store":          func(o *NodeOptions) { o.Volumes = nil },
+		"no reader":         func(o *NodeOptions) { o.Credentials = nil },
 		"no publish wait":   func(o *NodeOptions) { o.PublishWait = 0 },
 		"negative wait":     func(o *NodeOptions) { o.PublishWait = -time.Second },
 		"no logger":         func(o *NodeOptions) { o.Log = nil },
 		"no event recorder": func(o *NodeOptions) { o.Events = nil },
 	} {
-		o := valid()
+		o := nodeOptions(t)
 		mutate(&o)
 		if _, err := NewNode(o); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -47,8 +48,7 @@ func TestNewNode(t *testing.T) {
 }
 
 func TestNodeInformation(t *testing.T) {
-	s, _ := openStore(t)
-	node, err := NewNode(NodeOptions{NodeID: "node-1", Store: s, Repositories: repository.NewReader(nil, "driver"), PublishWait: time.Minute, Log: slog.New(slog.DiscardHandler), Events: noEvents{t}})
+	node, err := NewNode(nodeOptions(t))
 	if err != nil {
 		t.Fatal(err)
 	}

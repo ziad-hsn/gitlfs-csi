@@ -26,12 +26,8 @@ import (
 // TestMain makes the test binary the askpass program too: git starts it with a question as its
 // only argument and the server's socket in the environment.
 func TestMain(m *testing.M) {
-	if os.Getenv(askpass.EnvSocket) != "" && len(os.Args) == 2 {
-		if err := askpass.Ask(os.Args[1], os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+	if ran, status := askpass.Program(os.Args, os.Stdout, os.Stderr); ran {
+		os.Exit(status)
 	}
 	os.Exit(m.Run())
 }
@@ -634,7 +630,7 @@ func moveBranch(t *testing.T, repositoryURL, branch, commit string) {
 
 // Git's messages for the failures a clone can meet are told apart.
 func TestReasons(t *testing.T) {
-	r := testRunner(t, 3*time.Second)
+	r := testRunner(t, 0)
 	repo := repositories(t)[0]
 	server := serverOf(t, repo.url)
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
@@ -655,7 +651,7 @@ func TestReasons(t *testing.T) {
 		{"a commit the repository does not have", func(q *Request) { q.Commit = strings.Repeat("ab", 20) }, ReasonNoCommit},
 		{"a port nothing listens on", func(q *Request) { q.URL = nothingListens }, ReasonUnreachable},
 		{"a host name that does not resolve", func(q *Request) { q.URL = "http://no-such-host.invalid/repo.git" }, ReasonUnreachable},
-		{"a server that goes silent", func(q *Request) { q.URL = silentServer(t) }, ReasonUnreachable},
+		{"a server that goes silent", func(q *Request) { q.URL, q.NoProgress = silentServer(t), 3*time.Second }, ReasonUnreachable},
 		{"an LFS endpoint that does not exist", func(q *Request) { q.LFSURL = server + "/tester/absent.git/info/lfs" }, ReasonLFS},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

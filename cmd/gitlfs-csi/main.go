@@ -1,5 +1,5 @@
-// Command gitlfs-csi is a node-only CSI driver that mounts a Git LFS repository at a pinned
-// commit into pods as a read-only inline ephemeral volume.
+// Command gitlfs-csi is a CSI driver that mounts the files of a Git repository, those stored in
+// Git LFS included, into pods as a read-only volume.
 package main
 
 import (
@@ -13,16 +13,17 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
 
-	"github.com/ziad-hsn/gitlfs-csi/internal/lfs"
+	"github.com/ziad-hsn/gitlfs-csi/internal/askpass"
+	"github.com/ziad-hsn/gitlfs-csi/internal/git"
 )
 
 // version is the version of the driver. A release build sets it with
@@ -38,10 +39,8 @@ type options struct {
 	nodeID         string
 	driverName     string
 	storePath      string
-	namespace      string
+	gitUser        string
 	kubeconfig     string
-	lfsConcurrency int
-	lfsAttempts    int
 	publishWait    time.Duration
 	metricsAddress string
 	showVersion    bool
@@ -55,12 +54,10 @@ func parseFlags(args []string, usage io.Writer) (options, error) {
 	flags.StringVar(&o.endpoint, "endpoint", "", "Unix socket the CSI services listen on, as unix:///path/to/csi.sock (required)")
 	flags.StringVar(&o.nodeID, "node-id", "", "name of the node the driver runs on (required)")
 	flags.StringVar(&o.driverName, "driver-name", "gitlfs-csi", "name of the CSI driver, the one the CSIDriver object has")
-	flags.StringVar(&o.storePath, "store", "", "absolute path of the directory that holds the fetched objects and trees (required)")
-	flags.StringVar(&o.namespace, "namespace", "", "namespace of the driver, which holds the Secrets that LFSRepository objects name (required)")
+	flags.StringVar(&o.storePath, "store", "", "absolute path of the directory that holds the files of the volumes on this node (required)")
+	flags.StringVar(&o.gitUser, "git-user", "", "user and group that git runs as, as numeric uid:gid; the driver has to run as root to switch to them. Without it git runs as the driver's own user")
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "kubeconfig file to reach the API server with; without it the driver uses its service account")
-	flags.IntVar(&o.lfsConcurrency, "lfs-concurrency", lfs.DefaultConcurrency, "LFS objects one fetch downloads at the same time")
-	flags.IntVar(&o.lfsAttempts, "lfs-attempts", lfs.DefaultAttempts, "tries per LFS object and per batch request before a fetch fails")
-	flags.DurationVar(&o.publishWait, "publish-wait", 90*time.Second, "how long NodePublishVolume waits for a fetch before the kubelet has to call again; less than the kubelet's two minutes")
+	flags.DurationVar(&o.publishWait, "publish-wait", 90*time.Second, "how long NodePublishVolume waits for a clone before the kubelet has to call again; less than the kubelet's two minutes")
 	flags.StringVar(&o.metricsAddress, "metrics-address", "", "address to serve Prometheus metrics on, as host:port; no metrics are served without it")
 	flags.BoolVar(&o.showVersion, "version", false, "print the version and exit")
 	if err := flags.Parse(args); err != nil {
@@ -91,16 +88,11 @@ func (o options) validate() error {
 		return errors.New("-store is required")
 	case !filepath.IsAbs(o.storePath):
 		return fmt.Errorf("-store %q: want an absolute path", o.storePath)
-	case o.namespace == "":
-		return errors.New("-namespace is required")
-	case len(validation.IsDNS1123Label(o.namespace)) > 0:
-		return fmt.Errorf("-namespace %q: not a valid namespace name", o.namespace)
-	case o.lfsConcurrency < 1:
-		return fmt.Errorf("-lfs-concurrency %d: want at least 1", o.lfsConcurrency)
-	case o.lfsAttempts < 1:
-		return fmt.Errorf("-lfs-attempts %d: want at least 1", o.lfsAttempts)
 	case o.publishWait <= 0 || o.publishWait >= kubeletTimeout:
 		return fmt.Errorf("-publish-wait %s: want more than 0 and less than the kubelet's %s", o.publishWait, kubeletTimeout)
+	}
+	if _, err := o.user(); err != nil {
+		return err
 	}
 	if o.metricsAddress != "" {
 		if _, _, err := net.SplitHostPort(o.metricsAddress); err != nil {
@@ -108,6 +100,20 @@ func (o options) validate() error {
 		}
 	}
 	return nil
+}
+
+// user returns the user that -git-user names, or nil when the flag is not given.
+func (o options) user() (*git.User, error) {
+	if o.gitUser == "" {
+		return nil, nil
+	}
+	uid, gid, found := strings.Cut(o.gitUser, ":")
+	u, errUID := strconv.ParseUint(uid, 10, 32)
+	g, errGID := strconv.ParseUint(gid, 10, 32)
+	if !found || errUID != nil || errGID != nil {
+		return nil, fmt.Errorf("-git-user %q: want numeric uid:gid", o.gitUser)
+	}
+	return &git.User{UID: uint32(u), GID: uint32(g)}, nil
 }
 
 // socketPath returns the path of the socket that -endpoint names.
@@ -125,6 +131,10 @@ func clusterConfig(kubeconfig string) (*rest.Config, error) {
 }
 
 func main() {
+	// Git starts this binary to ask for a user name or a password.
+	if ran, status := askpass.Program(os.Args, os.Stdout, os.Stderr); ran {
+		os.Exit(status)
+	}
 	o, err := parseFlags(os.Args[1:], os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		return

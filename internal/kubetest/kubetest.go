@@ -15,12 +15,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
 var (
 	once      sync.Once
 	server    *envtest.Environment
+	apiConfig *rest.Config
 	clientset kubernetes.Interface
 	errStart  error
 	// numbered counts the namespaces Namespace has made, for names of their own.
@@ -47,9 +49,24 @@ func start() error {
 	if err != nil {
 		return err
 	}
-	server = env
+	server, apiConfig = env, config
 	clientset, err = kubernetes.NewForConfig(config)
 	return err
+}
+
+// Config returns how to reach the API server, for a test that makes a client of its own.
+func Config(t testing.TB) *rest.Config {
+	t.Helper()
+	Client(t)
+	return rest.CopyConfig(apiConfig)
+}
+
+// KubeConfig returns the content of a kubeconfig file for the API server, for a test that
+// starts another process.
+func KubeConfig(t testing.TB) []byte {
+	t.Helper()
+	Client(t)
+	return server.KubeConfig
 }
 
 // Stop ends the API server if a test started it. Call it in TestMain after the tests.

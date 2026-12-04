@@ -20,23 +20,15 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
+	"github.com/ziad-hsn/gitlfs-csi/internal/git/gittest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/kubetest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
-	"github.com/ziad-hsn/gitlfs-csi/internal/repository/repositorytest"
-	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
-
-// The test talks to a real Git server and a real LFS server. A missing variable is a failure,
-// not a skip.
-func mustEnv(t testing.TB, key string) string {
-	t.Helper()
-	v := os.Getenv(key)
-	if v == "" {
-		t.Fatalf("environment variable %s is required (tests use real servers)", key)
-	}
-	return v
-}
 
 // startDriver starts the driver as a process of its own and returns it. A driver that is still
 // running when the test ends is killed.
@@ -79,23 +71,24 @@ func stopDriver(t *testing.T, driver *exec.Cmd) {
 	}
 }
 
-// publishRequest is the request the kubelet sends for an inline ephemeral volume.
-func publishRequest(volumeID, target, repo, revision string) *csipb.NodePublishVolumeRequest {
+// publishRequest is the request the kubelet sends for a PersistentVolume of a claim with the
+// access mode ReadOnlyMany, for a pod that runs as the ServiceAccount "reader" of namespace.
+func publishRequest(volumeID, target, namespace, pod, repository, commit string) *csipb.NodePublishVolumeRequest {
 	return &csipb.NodePublishVolumeRequest{
 		VolumeId:   volumeID,
 		TargetPath: target,
-		Readonly:   true,
 		VolumeCapability: &csipb.VolumeCapability{
 			AccessType: &csipb.VolumeCapability_Mount{Mount: &csipb.VolumeCapability_MountVolume{}},
-			AccessMode: &csipb.VolumeCapability_AccessMode{Mode: csipb.VolumeCapability_AccessMode_SINGLE_NODE_WRITER},
+			AccessMode: &csipb.VolumeCapability_AccessMode{Mode: csipb.VolumeCapability_AccessMode_MULTI_NODE_READER_ONLY},
 		},
 		VolumeContext: map[string]string{
-			"repository":                       repo,
-			"revision":                         revision,
-			"csi.storage.k8s.io/ephemeral":     "true",
-			"csi.storage.k8s.io/pod.namespace": "ml",
-			"csi.storage.k8s.io/pod.name":      "restart-pod",
-			"csi.storage.k8s.io/pod.uid":       "7f3c1a52-8a4e-4d1b-9b0a-0d6c5e4f3a21",
+			"repository":                             repository,
+			"commit":                                 commit,
+			"csi.storage.k8s.io/ephemeral":           "false",
+			"csi.storage.k8s.io/pod.namespace":       namespace,
+			"csi.storage.k8s.io/pod.name":            pod,
+			"csi.storage.k8s.io/pod.uid":             "7f3c1a52-8a4e-4d1b-9b0a-0d6c5e4f3a21",
+			"csi.storage.k8s.io/serviceAccount.name": "reader",
 		},
 	}
 }
@@ -137,20 +130,35 @@ func metric(t *testing.T, address, series string) string {
 	return ""
 }
 
-// TestDriverRestart is the acceptance check of the node service. A volume outlives the driver
-// process that published it, and the driver that starts next serves a second volume of the same
-// commit from its store without fetching anything.
+// TestDriverRestart is the acceptance check of the node service, with the driver as a process
+// of its own that gets its credential from a ServiceAccount's Secret and runs git. A volume
+// outlives the driver process that published it, and the driver that starts next gives the same
+// volume to a second pod from the files on the node, without cloning anything.
 func TestDriverRestart(t *testing.T) {
 	mounttest.Require(t)
-	gitURL, commit := mustEnv(t, "LFSCSI_TEST_GIT_URL"), mustEnv(t, "LFSCSI_TEST_NON_TIP_COMMITS")
-	commit, _, _ = strings.Cut(commit, ",")
-	repo := repositorytest.CreateRepository(t, gitURL,
-		transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD")},
-		transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_LFS_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_LFS_PASSWORD")},
-		"ml")
-	repositorytest.EnsureNamespace(t, "ml")
+	repo := gittest.Repositories(t)[0]
+	server := gittest.Credentials(t)[0]
+	ns := kubetest.Namespace(t)
+	client := kubetest.Client(t).CoreV1()
+	callCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	_, err := client.Secrets(ns).Create(callCtx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "git-server", Annotations: map[string]string{credentials.AnnotationPrefix + "0": server.URL}},
+		Type:       corev1.SecretTypeBasicAuth,
+		StringData: map[string]string{corev1.BasicAuthUsernameKey: server.Username, corev1.BasicAuthPasswordKey: server.Password},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.ServiceAccounts(ns).Create(callCtx, &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: "reader"},
+		Secrets:    []corev1.ObjectReference{{Name: "git-server"}},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := os.WriteFile(kubeconfig, repositorytest.KubeConfig(t), 0o600); err != nil {
+	if err := os.WriteFile(kubeconfig, kubetest.KubeConfig(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -158,7 +166,7 @@ func TestDriverRestart(t *testing.T) {
 	o.metricsAddress = freeAddress(t)
 	args := []string{
 		"-endpoint=" + o.endpoint, "-node-id=node-1", "-driver-name=gitlfs-csi", "-store=" + o.storePath,
-		"-namespace=" + repositorytest.Namespace, "-kubeconfig=" + kubeconfig, "-metrics-address=" + o.metricsAddress,
+		"-kubeconfig=" + kubeconfig, "-metrics-address=" + o.metricsAddress,
 	}
 	conn, err := grpc.NewClient(o.endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -166,8 +174,6 @@ func TestDriverRestart(t *testing.T) {
 	}
 	defer conn.Close()
 	node := csipb.NewNodeClient(conn)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
 
 	// The pods' directories, as the kubelet prepares them: the parent of each target exists.
 	pods := t.TempDir()
@@ -182,12 +188,18 @@ func TestDriverRestart(t *testing.T) {
 			}
 		})
 	}
+	// The commit at the tip has files in LFS.
+	const volumeID = "pvc-7f3c1a52-8a4e-4d1b-9b0a-0d6c5e4f3a21"
+	clones := func(result string) string {
+		t.Helper()
+		return metric(t, o.metricsAddress, `gitlfs_csi_clone_duration_seconds_count{result="`+result+`"}`)
+	}
 
-	// The first driver fetches the commit and publishes the first volume. The kubelet calls
+	// The first driver clones the volume and publishes it for the first pod. The kubelet calls
 	// again for as long as the answer is ABORTED.
 	first := startDriver(t, args)
 	for {
-		_, err = node.NodePublishVolume(ctx, publishRequest("volume-1", targets[0], repo, commit), grpc.WaitForReady(true))
+		_, err = node.NodePublishVolume(callCtx, publishRequest(volumeID, targets[0], ns, "pod-1", repo.URL, repo.Tip), grpc.WaitForReady(true))
 		if status.Code(err) != codes.Aborted {
 			break
 		}
@@ -198,10 +210,13 @@ func TestDriverRestart(t *testing.T) {
 	}
 	want := files(t, targets[0])
 	if len(want) == 0 {
-		t.Fatal("the first volume is empty")
+		t.Fatal("the first pod's volume is empty")
 	}
-	if got := metric(t, o.metricsAddress, `gitlfs_csi_fetch_duration_seconds_count{result="success"}`); got != "1" {
-		t.Fatalf("the first driver reports %s successful fetches, want 1", got)
+	if info, err := os.Stat(filepath.Join(targets[0], "data", "large-1024.bin")); err != nil || info.Size() != 1024 {
+		t.Fatalf("the file from LFS: %v, %v", info, err)
+	}
+	if got := clones("success"); got != "1" {
+		t.Fatalf("the first driver reports %s successful clones, want 1", got)
 	}
 	stopDriver(t, first)
 
@@ -210,61 +225,60 @@ func TestDriverRestart(t *testing.T) {
 		t.Fatalf("%d mounts at the first target after the driver stopped, want 1", got)
 	}
 	if got := files(t, targets[0]); !slices.Equal(got, want) {
-		t.Fatalf("the first volume shows %d files after the driver stopped, want %d", len(got), len(want))
+		t.Fatalf("the first pod's volume shows %d files after the driver stopped, want %d", len(got), len(want))
 	}
 	content, err := os.ReadFile(filepath.Join(targets[0], want[0]))
 	if err != nil {
-		t.Fatalf("reading a file of the first volume after the driver stopped: %v", err)
+		t.Fatalf("reading a file of the volume after the driver stopped: %v", err)
 	}
-	trees, err := filepath.Glob(filepath.Join(o.storePath, "trees", "*", commit))
+	trees, err := filepath.Glob(filepath.Join(o.storePath, "volumes", "*", "tree"))
 	if err != nil || len(trees) != 1 {
-		t.Fatalf("trees of the commit in the store: %v, %v", trees, err)
+		t.Fatalf("files of the volume in the store: %v, %v", trees, err)
 	}
 	before, err := os.Stat(trees[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// The second driver finds the tree in its store: one call publishes the second volume, and
-	// nothing is fetched.
+	// The second driver finds the volume's files in its store: one call publishes the volume
+	// for the second pod, and nothing is cloned.
 	second := startDriver(t, args)
-	if _, err := node.NodePublishVolume(ctx, publishRequest("volume-2", targets[1], repo, commit), grpc.WaitForReady(true)); err != nil {
-		t.Fatalf("second volume: %v", err)
+	if _, err := node.NodePublishVolume(callCtx, publishRequest(volumeID, targets[1], ns, "pod-2", repo.URL, repo.Tip), grpc.WaitForReady(true)); err != nil {
+		t.Fatalf("second pod: %v", err)
 	}
 	if got := files(t, targets[1]); !slices.Equal(got, want) {
-		t.Fatalf("the second volume shows %d files, want %d", len(got), len(want))
+		t.Fatalf("the second pod's volume shows %d files, want %d", len(got), len(want))
 	}
 	for _, result := range []string{"success", "failure"} {
-		if got := metric(t, o.metricsAddress, `gitlfs_csi_fetch_duration_seconds_count{result="`+result+`"}`); got != "0" {
-			t.Fatalf("the second driver reports %s fetches with result %s, want 0", got, result)
+		if got := clones(result); got != "0" {
+			t.Fatalf("the second driver reports %s clones with result %s, want 0", got, result)
 		}
 	}
-	if got := metric(t, o.metricsAddress, "gitlfs_csi_store_volumes"); got != "2" {
-		t.Fatalf("the second driver counts %s volumes, want 2", got)
+	if got := metric(t, o.metricsAddress, "gitlfs_csi_store_volumes"); got != "1" {
+		t.Fatalf("the second driver counts %s volumes, want 1", got)
 	}
 	after, err := os.Stat(trees[0])
 	if err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
-		t.Fatalf("the tree in the store changed across the restart: %v", err)
+		t.Fatalf("the files in the store changed across the restart: %v", err)
 	}
-	// The first volume was not disturbed by the second driver either.
+	// The first pod's volume was not disturbed by the second driver either.
 	again, err := os.ReadFile(filepath.Join(targets[0], want[0]))
 	if err != nil || string(again) != string(content) {
-		t.Fatalf("the first volume changed: %v", err)
+		t.Fatalf("the first pod's volume changed: %v", err)
 	}
 
-	// The second driver unpublishes both volumes, the one it did not publish included, and the
-	// store is empty afterwards.
-	for i, target := range targets {
-		volumeID := []string{"volume-1", "volume-2"}[i]
-		if _, err := node.NodeUnpublishVolume(ctx, &csipb.NodeUnpublishVolumeRequest{VolumeId: volumeID, TargetPath: target}); err != nil {
-			t.Fatalf("unpublishing %s: %v", volumeID, err)
+	// The second driver unpublishes the volume for both pods, the one it did not publish for
+	// included, and the store is empty afterwards.
+	for _, target := range targets {
+		if _, err := node.NodeUnpublishVolume(callCtx, &csipb.NodeUnpublishVolumeRequest{VolumeId: volumeID, TargetPath: target}); err != nil {
+			t.Fatalf("unpublishing at %s: %v", target, err)
 		}
 		if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("the target of %s is still there: %v", volumeID, err)
+			t.Fatalf("the target %s is still there: %v", target, err)
 		}
 	}
-	if got := metric(t, o.metricsAddress, "gitlfs_csi_store_trees"); got != "0" {
-		t.Fatalf("%s trees left in the store, want 0", got)
+	if got := metric(t, o.metricsAddress, "gitlfs_csi_store_volumes"); got != "0" {
+		t.Fatalf("%s volumes left in the store, want 0", got)
 	}
 	stopDriver(t, second)
 }

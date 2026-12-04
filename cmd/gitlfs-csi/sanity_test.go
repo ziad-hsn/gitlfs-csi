@@ -13,14 +13,13 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 	"github.com/onsi/gomega"
 
-	"github.com/ziad-hsn/gitlfs-csi/internal/repository/repositorytest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/kubetest"
 )
 
 // sanitySkips are the csi-sanity tests that are not run, with the reason for each. A key is a
 // part of the full name of the tests it stands for.
 var sanitySkips = map[string]string{
-	"[Controller Server]": "The driver has no controller service: its volumes are inline ephemeral and come from a pod's spec. " +
-		"The suite calls the controller all the same and gets UNIMPLEMENTED.",
+	"[Controller Server]": "The driver has no controller service. The suite calls the controller all the same and gets UNIMPLEMENTED.",
 	"Node Service NodeUnpublishVolume should remove target path": "The test makes its volume with CreateVolume of a controller service. " +
 		"TestNodeUnpublishVolume in internal/csi checks that the target path is removed.",
 }
@@ -37,7 +36,7 @@ const sanityTests = 10
 // internal/csi cover that ground against real servers and real mounts.
 func TestSanity(t *testing.T) {
 	o := testOptions(t)
-	config := repositorytest.Config(t)
+	config := kubetest.Config(t)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	done := make(chan error, 1)
