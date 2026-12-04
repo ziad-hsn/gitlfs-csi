@@ -2,7 +2,7 @@ GO ?= go
 CONTROLLER_GEN ?= $(GO) run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 ENVTEST ?= $(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
 
-.PHONY: build test lint generate manifests
+.PHONY: build test sanity lint generate manifests
 
 # The version a build reports: the tag of the commit, or the commit when it has none.
 VERSION ?= $(shell git describe --tags --always --dirty)
@@ -13,6 +13,10 @@ build:
 # The tests of internal/repository start an API server from the binaries setup-envtest downloads.
 test:
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use --bin-dir $(CURDIR)/bin/envtest -p path)" $(GO) test ./...
+
+# csi-sanity, the conformance tests of the kubernetes-csi project, against a running driver.
+sanity:
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use --bin-dir $(CURDIR)/bin/envtest -p path)" $(GO) test -count=1 -v -run '^TestSanity$$' ./cmd/lfs-csi-driver
 
 lint:
 	golangci-lint run
