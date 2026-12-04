@@ -37,6 +37,11 @@ To run the tests against other servers, set the variables yourself:
 | `LFSCSI_TEST_COMMIT` | Commit whose tree contains the manifest |
 | `LFSCSI_TEST_MANIFEST` | Path of the manifest in that tree |
 | `LFSCSI_TEST_NON_TIP_COMMITS` | Comma-separated commits that have a parent and that no branch or tag points at |
+| `LFSCSI_TEST_SHA256_GIT_URL` | The same repository in the SHA-256 object format |
+| `LFSCSI_TEST_SHA256_COMMIT` | Its commit whose tree contains the manifest |
+| `LFSCSI_TEST_SHA256_NON_TIP_COMMITS` | Its commits that have a parent and that no branch or tag points at |
+| `LFSCSI_TEST_BRANCH` | Branch whose tip is `LFSCSI_TEST_COMMIT` |
+| `LFSCSI_TEST_MOVING_BRANCH` | Branch in both repositories that the tests move; it starts at the first commit |
 | `LFSCSI_TEST_LFS_URL` | URL of the LFS API the repository uses |
 | `LFSCSI_TEST_LFS_USERNAME` | Basic-auth user name for the LFS server |
 | `LFSCSI_TEST_LFS_PASSWORD` | Basic-auth password or access token for the LFS server |
