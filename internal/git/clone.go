@@ -17,18 +17,23 @@ import (
 var (
 	// ErrInvalid is wrapped by the error for a request whose values git is not given.
 	ErrInvalid = errors.New("invalid clone request")
-	// ErrNoBranch is wrapped by the error for a branch the repository does not have.
-	ErrNoBranch = errors.New("the repository has no such branch")
+	// ErrNoRef is wrapped by the error for a branch or tag the repository does not have.
+	ErrNoRef = errors.New("the repository has no such branch or tag")
+	// ErrNotOnBranch is wrapped by the error for a commit that the named branch does not
+	// contain.
+	ErrNotOnBranch = errors.New("the commit is not on the branch")
 )
 
 // Request names a commit and where its files go.
 type Request struct {
 	// URL is the repository's http or https URL.
 	URL string
-	// Commit is the full id of the commit to check out. Branch is a branch whose tip, as it is
-	// when the clone starts, is checked out. Exactly one of the two is set.
+	// What to check out: Commit, the full id of a commit; or Branch or Tag, a name that is
+	// looked up when the clone starts. Exactly one is set, except that Commit may come with
+	// Branch: the commit is then checked out and has to be on that branch.
 	Commit string
 	Branch string
+	Tag    string
 	// Tree is the directory the commit's files are written to. Scratch holds git's own files
 	// while the clone runs and is removed when it ends. Neither exists yet; their parents do.
 	Tree    string
@@ -73,12 +78,14 @@ func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err err
 		return "", err
 	}
 	switch {
-	case (req.Commit == "") == (req.Branch == ""):
-		return "", fmt.Errorf("%w: exactly one of commit and branch is needed", ErrInvalid)
+	case req.Commit == "" && req.Branch == "" && req.Tag == "":
+		return "", fmt.Errorf("%w: one of commit, branch and tag is needed", ErrInvalid)
+	case req.Tag != "" && (req.Commit != "" || req.Branch != ""):
+		return "", fmt.Errorf("%w: a tag cannot be combined with a commit or a branch", ErrInvalid)
 	case req.Commit != "" && !commitPattern.MatchString(req.Commit):
 		return "", fmt.Errorf("%w: %q is not a full commit id of 40 or 64 lower-case hex characters", ErrInvalid, req.Commit)
-	case strings.HasPrefix(req.Branch, "-"):
-		return "", fmt.Errorf("%w: branch %q starts with a dash", ErrInvalid, req.Branch)
+	case strings.HasPrefix(req.Branch, "-") || strings.HasPrefix(req.Tag, "-"):
+		return "", fmt.Errorf("%w: a branch or tag name cannot start with a dash", ErrInvalid)
 	}
 	noProgress := req.NoProgress
 	if noProgress == 0 {
@@ -100,11 +107,16 @@ func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err err
 	}
 	defer os.RemoveAll(req.Scratch)
 
-	commit = req.Commit
-	if req.Branch != "" {
-		if commit, err = r.tip(ctx, req.Scratch, env, req.URL, req.Branch); err != nil {
-			return "", err
-		}
+	switch commit = req.Commit; {
+	case req.Tag != "":
+		commit, err = r.resolve(ctx, req.Scratch, env, req.URL, "refs/tags/"+req.Tag)
+	case req.Commit == "":
+		commit, err = r.resolve(ctx, req.Scratch, env, req.URL, "refs/heads/"+req.Branch)
+	case req.Branch != "":
+		err = r.onBranch(ctx, req.Scratch, env, req.URL, commit, req.Branch)
+	}
+	if err != nil {
+		return "", err
 	}
 	gitDir := filepath.Join(req.Scratch, "git")
 	if _, err := r.run(ctx, req.Scratch, env, "init", "--quiet", "--bare", "--object-format="+formatOf(commit), "--template=", gitDir); err != nil {
@@ -124,24 +136,64 @@ func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err err
 	return commit, nil
 }
 
-// tip asks the server for the commit a branch points at.
-func (r *Runner) tip(ctx context.Context, dir string, env []string, repository, branch string) (string, error) {
-	ref := "refs/heads/" + branch
-	// Git's own rule for what a branch may be called.
+// resolve asks the server for the commit a branch or tag, given as a full ref name, points at.
+func (r *Runner) resolve(ctx context.Context, dir string, env []string, repository, ref string) (string, error) {
+	// Git's own rule for what a branch or tag may be called.
 	if _, err := r.run(ctx, dir, env, "check-ref-format", ref); err != nil {
-		return "", fmt.Errorf("%w: %q is not a valid branch name", ErrInvalid, branch)
+		return "", fmt.Errorf("%w: %q is not a valid name", ErrInvalid, ref)
 	}
-	out, err := r.run(ctx, dir, env, "ls-remote", "--end-of-options", repository, ref)
+	// A tag with a tag object of its own is listed twice: once with the id of that object, and
+	// once, the name followed by ^{}, with the commit it stands for.
+	peeled := ref + "^{}"
+	out, err := r.run(ctx, dir, env, "ls-remote", "--end-of-options", repository, ref, peeled)
 	if err != nil {
 		return "", err
 	}
+	commit := ""
 	for line := range strings.Lines(string(out)) {
 		id, name, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
-		if ok && name == ref && commitPattern.MatchString(id) {
+		if !ok || !commitPattern.MatchString(id) {
+			continue
+		}
+		if name == peeled {
 			return id, nil
 		}
+		if name == ref {
+			commit = id
+		}
 	}
-	return "", fmt.Errorf("%w: %q", ErrNoBranch, branch)
+	if commit == "" {
+		return "", fmt.Errorf("%w: %s", ErrNoRef, ref)
+	}
+	return commit, nil
+}
+
+// onBranch fails with ErrNotOnBranch unless the branch contains the commit. It fetches the
+// branch's commits, without their files where the server can leave them out.
+func (r *Runner) onBranch(ctx context.Context, dir string, env []string, repository, commit, branch string) error {
+	ref := "refs/heads/" + branch
+	if _, err := r.run(ctx, dir, env, "check-ref-format", ref); err != nil {
+		return fmt.Errorf("%w: %q is not a valid name", ErrInvalid, ref)
+	}
+	gitDir := filepath.Join(dir, "history")
+	defer os.RemoveAll(gitDir)
+	if _, err := r.run(ctx, dir, env, "init", "--quiet", "--bare", "--object-format="+formatOf(commit), "--template=", gitDir); err != nil {
+		return err
+	}
+	if _, err := r.run(ctx, dir, env, "--git-dir="+gitDir, "fetch", "--quiet", "--no-tags", "--filter=tree:0", "--end-of-options", repository, ref); err != nil {
+		if ge, ok := errors.AsType[*Error](err); ok && strings.Contains(ge.Stderr, "couldn't find remote ref") {
+			return fmt.Errorf("%w: %s", ErrNoRef, ref)
+		}
+		return err
+	}
+	_, err := r.run(ctx, dir, env, "--git-dir="+gitDir, "merge-base", "--is-ancestor", commit, "FETCH_HEAD")
+	if ge, ok := errors.AsType[*Error](err); ok && ctx.Err() == nil {
+		// Exit 1: not an ancestor. Exit 128: the branch's history does not hold the commit at all.
+		if ge.Exit == 1 || ge.Exit == 128 {
+			return fmt.Errorf("%w: commit %s, branch %q", ErrNotOnBranch, commit, branch)
+		}
+	}
+	return err
 }
 
 // mkdir creates a directory that git, as the user it runs as, may write to.

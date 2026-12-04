@@ -260,8 +260,10 @@ func TestCloneRefusesValuesGitCouldReadAsOptions(t *testing.T) {
 		{"commit that is an option", func(q *Request) { q.Commit = "--help" }},
 		{"commit id cut short", func(q *Request) { q.Commit = good.tip[:12] }},
 		{"commit id in upper case", func(q *Request) { q.Commit = strings.ToUpper(good.tip) }},
-		{"commit and branch", func(q *Request) { q.Branch = "main" }},
-		{"neither commit nor branch", func(q *Request) { q.Commit = "" }},
+		{"tag that is an option", func(q *Request) { q.Commit, q.Tag = "", "--upload-pack=touch /dev/shm/gitlfs-csi-injected" }},
+		{"tag and commit", func(q *Request) { q.Tag = "light" }},
+		{"tag and branch", func(q *Request) { q.Commit, q.Branch, q.Tag = "", "main", "light" }},
+		{"nothing to check out", func(q *Request) { q.Commit = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := request(t, good.url)
@@ -285,8 +287,16 @@ func TestCloneOfWhatTheRepositoryDoesNotHave(t *testing.T) {
 		t.Run(repo.name+"/branch", func(t *testing.T) {
 			req := request(t, repo.url)
 			req.Branch = "no-such-branch"
-			if _, err := r.Clone(testCtx(t), req); !errors.Is(err, ErrNoBranch) {
-				t.Fatalf("want ErrNoBranch, got %v", err)
+			if _, err := r.Clone(testCtx(t), req); !errors.Is(err, ErrNoRef) {
+				t.Fatalf("want ErrNoRef, got %v", err)
+			}
+			absent(t, req)
+		})
+		t.Run(repo.name+"/tag", func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Tag = "no-such-tag"
+			if _, err := r.Clone(testCtx(t), req); !errors.Is(err, ErrNoRef) {
+				t.Fatalf("want ErrNoRef, got %v", err)
 			}
 			absent(t, req)
 		})
@@ -463,4 +473,158 @@ func TestCancelStopsGit(t *testing.T) {
 		t.Fatalf("%d processes are left after the cancel", len(left))
 	}
 	absent(t, req)
+}
+
+// lsRemote returns the commit a ref of the test repository points at, asked with plain git.
+func lsRemote(t *testing.T, repositoryURL, ref string) string {
+	t.Helper()
+	u, err := url.Parse(repositoryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD"))
+	cmd := exec.Command("git", "ls-remote", u.String(), ref, ref+"^{}")
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := ""
+	for line := range strings.Lines(string(out)) {
+		if id, name, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && (commit == "" || strings.HasSuffix(name, "^{}")) {
+			commit = id
+		}
+	}
+	if commit == "" {
+		t.Fatalf("the test repository has no %s", ref)
+	}
+	return commit
+}
+
+// A tag gives the commit it stands for, whether it is only a name or has a tag object.
+func TestCloneOfATag(t *testing.T) {
+	r := testRunner(t, 0)
+	for _, repo := range repositories(t) {
+		for _, tag := range []string{mustEnv(t, "LFSCSI_TEST_TAG"), mustEnv(t, "LFSCSI_TEST_ANNOTATED_TAG")} {
+			t.Run(repo.name+"/"+tag, func(t *testing.T) {
+				want := lsRemote(t, repo.url, "refs/tags/"+tag)
+				req := request(t, repo.url)
+				req.Tag = tag
+				commit, err := r.Clone(testCtx(t), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if commit != want {
+					t.Fatalf("cloned commit %s, want %s", commit, want)
+				}
+				if got, plain := listing(t, req.Tree), listing(t, plainClone(t, repo.url, want)); !slices.Equal(got, plain) {
+					t.Fatalf("the tree differs from a plain clone of %s", want)
+				}
+			})
+		}
+	}
+}
+
+// A commit given together with a branch is checked out when the branch contains it, and
+// refused when it does not.
+func TestCommitWithBranch(t *testing.T) {
+	r := testRunner(t, 0)
+	main, moving := mustEnv(t, "LFSCSI_TEST_BRANCH"), mustEnv(t, "LFSCSI_TEST_MOVING_BRANCH")
+	for _, repo := range repositories(t) {
+		older := repo.nonTip[0]
+		t.Run(repo.name+"/on the branch", func(t *testing.T) {
+			for _, commit := range []string{older, repo.tip} {
+				req := request(t, repo.url)
+				req.Commit, req.Branch = commit, main
+				got, err := r.Clone(testCtx(t), req)
+				if err != nil || got != commit {
+					t.Fatalf("commit %s on %s: got %s, %v", commit, main, got, err)
+				}
+			}
+		})
+		t.Run(repo.name+"/not on the branch", func(t *testing.T) {
+			// The moving branch starts at the first commit; the tip of main is not on it.
+			req := request(t, repo.url)
+			req.Commit, req.Branch = repo.tip, moving
+			if _, err := r.Clone(testCtx(t), req); !errors.Is(err, ErrNotOnBranch) {
+				t.Fatalf("want ErrNotOnBranch, got %v", err)
+			}
+			absent(t, req)
+		})
+		t.Run(repo.name+"/a commit the repository does not have", func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Commit, req.Branch = strings.Repeat("ab", len(repo.tip)/2), main
+			if _, err := r.Clone(testCtx(t), req); !errors.Is(err, ErrNotOnBranch) {
+				t.Fatalf("want ErrNotOnBranch, got %v", err)
+			}
+			absent(t, req)
+		})
+		t.Run(repo.name+"/a branch the repository does not have", func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Commit, req.Branch = repo.tip, "no-such-branch"
+			if _, err := r.Clone(testCtx(t), req); !errors.Is(err, ErrNoRef) {
+				t.Fatalf("want ErrNoRef, got %v", err)
+			}
+			absent(t, req)
+		})
+	}
+}
+
+// A branch is looked up when the clone starts: after the branch has moved, a new clone gets
+// the new tip, and a tree cloned before keeps its files.
+func TestCloneFollowsABranchThatMoved(t *testing.T) {
+	r := testRunner(t, 0)
+	moving := mustEnv(t, "LFSCSI_TEST_MOVING_BRANCH")
+	for _, repo := range repositories(t) {
+		t.Run(repo.name, func(t *testing.T) {
+			start := lsRemote(t, repo.url, "refs/heads/"+moving)
+			target := repo.nonTip[0]
+			if start == target {
+				t.Fatalf("the moving branch is already at %s", target)
+			}
+			before := request(t, repo.url)
+			before.Branch = moving
+			if got, err := r.Clone(testCtx(t), before); err != nil || got != start {
+				t.Fatalf("before the move: got %s, %v; want %s", got, err, start)
+			}
+			kept := listing(t, before.Tree)
+
+			moveBranch(t, repo.url, moving, target)
+			t.Cleanup(func() { moveBranch(t, repo.url, moving, start) })
+
+			after := request(t, repo.url)
+			after.Branch = moving
+			if got, err := r.Clone(testCtx(t), after); err != nil || got != target {
+				t.Fatalf("after the move: got %s, %v; want %s", got, err, target)
+			}
+			if slices.Equal(listing(t, after.Tree), kept) {
+				t.Fatal("the new clone has the files of the old tip")
+			}
+			if !slices.Equal(listing(t, before.Tree), kept) {
+				t.Fatal("the tree cloned before the move changed")
+			}
+		})
+	}
+}
+
+// moveBranch points a branch of the test repository at another commit, with plain git.
+func moveBranch(t *testing.T, repositoryURL, branch, commit string) {
+	t.Helper()
+	u, err := url.Parse(repositoryURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"), mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD"))
+	dir := filepath.Join(t.TempDir(), "push")
+	for _, args := range [][]string{
+		{"init", "--quiet", "--bare", "--object-format=" + formatOf(commit), dir},
+		{"--git-dir=" + dir, "fetch", "--quiet", u.String(), commit},
+		{"--git-dir=" + dir, "push", "--quiet", "--force", u.String(), commit + ":refs/heads/" + branch},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GIT_TERMINAL_PROMPT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", args[len(args)-3], err, bytes.ReplaceAll(out, []byte(mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD")), []byte("<password>")))
+		}
+	}
 }
