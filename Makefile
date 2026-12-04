@@ -3,7 +3,7 @@ HELM ?= helm
 CONTROLLER_GEN ?= $(GO) run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 ENVTEST ?= $(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
 
-.PHONY: build test sanity lint generate manifests render verify-generated
+.PHONY: build test test-servers test-servers-stop sanity lint generate manifests render verify-generated
 
 # The version a build reports: the tag of the commit, or the commit when it has none.
 VERSION ?= $(shell git describe --tags --always --dirty)
@@ -11,9 +11,19 @@ VERSION ?= $(shell git describe --tags --always --dirty)
 build:
 	$(GO) build -ldflags "-X main.version=$(VERSION)" -o bin/gitlfs-csi ./cmd/gitlfs-csi
 
-# The tests of internal/repository start an API server from the binaries setup-envtest downloads.
+# The tests start an API server from the binaries setup-envtest downloads. TESTFLAGS goes to
+# go test, for example TESTFLAGS=-race.
 test:
-	KUBEBUILDER_ASSETS="$$($(ENVTEST) use --bin-dir $(CURDIR)/bin/envtest -p path)" $(GO) test ./...
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use --bin-dir $(CURDIR)/bin/envtest -p path)" $(GO) test $(TESTFLAGS) ./...
+
+# A Git server and an LFS server for the tests, in a container. Load the variables it writes
+# with ". bin/test-servers.env" before "make test".
+test-servers:
+	mkdir -p bin
+	test/servers/start.sh bin/test-servers.env
+
+test-servers-stop:
+	docker rm -f gitlfs-csi-test-servers
 
 # csi-sanity, the conformance tests of the kubernetes-csi project, against a running driver.
 sanity:

@@ -76,9 +76,10 @@ func TestDiscoverCredentials(t *testing.T) {
 	})
 }
 
+// The client sends credentials with its first request, so it does not follow a redirect: the
+// target could be anywhere.
 func TestRedirectIsRefused(t *testing.T) {
-	// The server redirects a URL without the .git suffix; credentials must not follow redirects.
-	c, err := NewClient(strings.TrimSuffix(testURL(t), ".git"), testCreds(t))
+	c, err := NewClient(mustEnv(t, "LFSCSI_TEST_GIT_REDIRECT_URL"), testCreds(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +98,8 @@ func TestResponseTimeout(t *testing.T) {
 	}
 }
 
-// A body that stops arriving ends the request. The timeout here is shorter than any pause in a
-// pack of this size, so the read fails before the pack is complete.
+// A body that stops arriving ends the request. The timeout here is shorter than the time the
+// pack of the test commit takes to arrive, so the read fails before the pack is complete.
 func TestActivityTimeoutCutsTheBody(t *testing.T) {
 	fast := testClient(t)
 	caps, err := fast.Discover(testCtx(t))
