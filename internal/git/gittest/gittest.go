@@ -17,17 +17,24 @@ import (
 	"github.com/ziad-hsn/gitlfs-csi/internal/git"
 )
 
-// Main runs the tests of a package whose test binary is also the askpass program: git starts
-// it with a question as its only argument and the server's socket in the environment. Call it
-// from TestMain; it does not return.
-func Main(m *testing.M) {
-	if os.Getenv(askpass.EnvSocket) != "" && len(os.Args) == 2 {
-		if err := askpass.Ask(os.Args[1], os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+// Askpass makes the test binary the askpass program when git has started it as one, with a
+// question as its only argument and the server's socket in the environment: it answers and
+// exits. Otherwise it returns. Call it first in TestMain.
+func Askpass() {
+	if os.Getenv(askpass.EnvSocket) == "" || len(os.Args) != 2 {
+		return
 	}
+	if err := askpass.Ask(os.Args[1], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// Main runs the tests of a package whose tests run git and need nothing else set up. It does
+// not return.
+func Main(m *testing.M) {
+	Askpass()
 	os.Exit(m.Run())
 }
 
@@ -40,7 +47,7 @@ func mustEnv(t testing.TB, key string) string {
 	return v
 }
 
-// Runner returns a git.Runner whose askpass program is the test binary; see Main. Zero for
+// Runner returns a git.Runner whose askpass program is the test binary; see Askpass. Zero for
 // noProgress keeps git's default time.
 func Runner(t testing.TB, noProgress time.Duration) *git.Runner {
 	t.Helper()
