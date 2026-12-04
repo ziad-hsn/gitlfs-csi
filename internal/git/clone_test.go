@@ -264,6 +264,9 @@ func TestCloneRefusesValuesGitCouldReadAsOptions(t *testing.T) {
 		{"tag and commit", func(q *Request) { q.Tag = "light" }},
 		{"tag and branch", func(q *Request) { q.Commit, q.Branch, q.Tag = "", "main", "light" }},
 		{"nothing to check out", func(q *Request) { q.Commit = "" }},
+		{"a no-progress time under a second", func(q *Request) { q.NoProgress = 500 * time.Millisecond }},
+		{"a no-progress time with a fraction of a second", func(q *Request) { q.NoProgress = 1500 * time.Millisecond }},
+		{"an LFS URL of another transport", func(q *Request) { q.LFSURL = "ext::sh -c x" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := request(t, good.url)

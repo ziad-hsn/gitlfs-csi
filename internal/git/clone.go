@@ -45,7 +45,8 @@ type Request struct {
 	// credential whose own URL is that URL or the closest one above it, and no other. None
 	// sends none.
 	Credentials []askpass.Credential
-	// NoProgress is how long this clone may make no progress. Zero keeps the Runner's time.
+	// NoProgress is how long this clone may make no progress, in whole seconds. Zero keeps the
+	// Runner's time.
 	NoProgress time.Duration
 }
 
@@ -76,26 +77,38 @@ func checkURL(raw string) error {
 	return nil
 }
 
-// Clone writes the files of one commit to req.Tree and returns the commit's id. After an error
-// neither req.Tree nor req.Scratch is left.
-func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err error) {
+// Validate checks what a request says about the repository and about what to check out. It does
+// not run git and does not look at the directories. Clone starts with the same check.
+func (req Request) Validate() error {
 	if err := checkURL(req.URL); err != nil {
-		return "", err
+		return err
 	}
 	switch {
 	case req.Commit == "" && req.Branch == "" && req.Tag == "":
-		return "", fmt.Errorf("%w: one of commit, branch and tag is needed", ErrInvalid)
+		return fmt.Errorf("%w: one of commit, branch and tag is needed", ErrInvalid)
 	case req.Tag != "" && (req.Commit != "" || req.Branch != ""):
-		return "", fmt.Errorf("%w: a tag cannot be combined with a commit or a branch", ErrInvalid)
+		return fmt.Errorf("%w: a tag cannot be combined with a commit or a branch", ErrInvalid)
 	case req.Commit != "" && !commitPattern.MatchString(req.Commit):
-		return "", fmt.Errorf("%w: %q is not a full commit id of 40 or 64 lower-case hex characters", ErrInvalid, req.Commit)
+		return fmt.Errorf("%w: %q is not a full commit id of 40 or 64 lower-case hex characters", ErrInvalid, req.Commit)
 	case strings.HasPrefix(req.Branch, "-") || strings.HasPrefix(req.Tag, "-"):
-		return "", fmt.Errorf("%w: a branch or tag name cannot start with a dash", ErrInvalid)
+		return fmt.Errorf("%w: a branch or tag name cannot start with a dash", ErrInvalid)
+	case req.NoProgress != 0 && (req.NoProgress < time.Second || req.NoProgress%time.Second != 0):
+		// Git counts this time in seconds; a fraction of one would switch the check off.
+		return fmt.Errorf("%w: the no-progress time %s is not a whole number of seconds, one or more", ErrInvalid, req.NoProgress)
 	}
 	if req.LFSURL != "" {
 		if err := checkURL(req.LFSURL); err != nil {
-			return "", fmt.Errorf("LFS URL: %w", err)
+			return fmt.Errorf("LFS URL: %w", err)
 		}
+	}
+	return nil
+}
+
+// Clone writes the files of one commit to req.Tree and returns the commit's id. After an error
+// neither req.Tree nor req.Scratch is left.
+func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err error) {
+	if err := req.Validate(); err != nil {
+		return "", err
 	}
 	noProgress := req.NoProgress
 	if noProgress == 0 {

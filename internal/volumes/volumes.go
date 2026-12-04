@@ -169,6 +169,13 @@ func (s *Store) treePath(key string) string {
 	return filepath.Join(s.root, volumesDir, key, treeName)
 }
 
+// Tree returns the directory with a volume's files, if they are all there.
+func (s *Store) Tree(volumeID string) (string, bool) {
+	tree := s.treePath(digest(volumeID))
+	_, err := os.Lstat(tree)
+	return tree, err == nil
+}
+
 // AddReference records that the volume is, or is about to be, published at target. A volume
 // with a reference is kept.
 func (s *Store) AddReference(volumeID, target string) error {

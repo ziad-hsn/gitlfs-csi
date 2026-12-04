@@ -74,9 +74,15 @@ func TestEnsureClonesOncePerVolume(t *testing.T) {
 	if err := s.AddReference("volume-a", "/pods/1/target"); err != nil {
 		t.Fatal(err)
 	}
+	if path, ok := s.Tree("volume-a"); ok {
+		t.Fatalf("a tree before the clone: %s", path)
+	}
 	tree, err := s.Ensure(testCtx(t), "volume-a", src)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if path, ok := s.Tree("volume-a"); !ok || path != tree {
+		t.Fatalf("Tree after the clone: %q, %v; want %q", path, ok, tree)
 	}
 	if _, err := os.Stat(filepath.Join(tree, "data", "config.json")); err != nil {
 		t.Fatalf("the tree lacks a file of the commit: %v", err)
