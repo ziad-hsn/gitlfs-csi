@@ -19,7 +19,6 @@ import (
 
 	csipb "github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc"
-	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -125,14 +124,6 @@ func smallCommit(t testing.TB) string {
 // objects numbers the API objects of the tests, which share one API server.
 var objects atomic.Int64
 
-func basicAuth(name, username, password string) *corev1.Secret {
-	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: repositorytest.Namespace, Name: name},
-		Type:       corev1.SecretTypeBasicAuth,
-		StringData: map[string]string{corev1.BasicAuthUsernameKey: username, corev1.BasicAuthPasswordKey: password},
-	}
-}
-
 // testRepository creates an LFSRepository for the test repository that pods of the given
 // namespaces may mount, together with its two Secrets, and returns its name. The LFS endpoint is
 // left to the repository's own configuration.
@@ -145,19 +136,10 @@ func testRepository(t *testing.T, namespaces ...string) string {
 // LFS credentials of the test repository.
 func createRepository(t *testing.T, gitURL, gitUsername, gitPassword string, namespaces ...string) string {
 	t.Helper()
-	n := objects.Add(1)
-	name, git, lfs := fmt.Sprintf("models-%d", n), fmt.Sprintf("git-%d", n), fmt.Sprintf("lfs-%d", n)
-	repositorytest.Create(t, basicAuth(git, gitUsername, gitPassword))
-	repositorytest.Create(t, basicAuth(lfs, mustEnv(t, "LFSCSI_TEST_LFS_USERNAME"), mustEnv(t, "LFSCSI_TEST_LFS_PASSWORD")))
-	repositorytest.Create(t, &repository.LFSRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: repository.Spec{
-			Git:               repository.Git{URL: gitURL, CredentialsSecretRef: &repository.SecretRef{Name: git}},
-			LFS:               &repository.LFS{CredentialsSecretRef: &repository.SecretRef{Name: lfs}},
-			AllowedNamespaces: namespaces,
-		},
-	})
-	return name
+	return repositorytest.CreateRepository(t, gitURL,
+		transport.Credentials{Username: gitUsername, Password: gitPassword},
+		transport.Credentials{Username: mustEnv(t, "LFSCSI_TEST_LFS_USERNAME"), Password: mustEnv(t, "LFSCSI_TEST_LFS_PASSWORD")},
+		namespaces...)
 }
 
 // lockedBuffer collects the log of a service for a test to read.

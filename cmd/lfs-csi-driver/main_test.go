@@ -21,11 +21,22 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/repository/repositorytest"
 )
 
-// TestMain stops the API server that TestRun starts.
+// asDriver makes the test binary run as the driver itself: TestDriverRestart starts it that way
+// to have a real driver process, with its flags, its signals and its exit.
+const asDriver = "LFSCSI_TEST_RUN_AS_DRIVER"
+
+// TestMain gives the tests a mount namespace where the kernel allows one, and stops the API
+// server they start.
 func TestMain(m *testing.M) {
+	if os.Getenv(asDriver) != "" {
+		main()
+		return
+	}
+	mounttest.Enter()
 	code := m.Run()
 	if err := repositorytest.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "stopping the API server:", err)

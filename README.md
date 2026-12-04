@@ -7,7 +7,8 @@ It talks to the Git server and the LFS server over HTTP only: Git smart HTTP pro
 for the commit's tree, and the Git LFS batch API with basic transfer for the objects. It does not
 run `git` or `git-lfs`.
 
-Under development. The driver does not mount volumes yet.
+Under development. The driver binary works and is tested against real servers; there is no
+container image and no deployment manifest yet.
 
 ## Build and test
 

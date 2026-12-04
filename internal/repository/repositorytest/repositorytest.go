@@ -4,9 +4,11 @@ package repositorytest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/repository"
+	"github.com/ziad-hsn/gitlfs-csi/internal/transport"
 )
 
 // Namespace is the namespace the server has for the driver's Secrets.
@@ -52,6 +55,43 @@ func Config(t testing.TB) *rest.Config {
 	t.Helper()
 	Client(t)
 	return rest.CopyConfig(apiConfig)
+}
+
+// KubeConfig returns a kubeconfig file's content for the API server that Client uses, for a
+// test that starts another process.
+func KubeConfig(t testing.TB) []byte {
+	t.Helper()
+	Client(t)
+	return server.KubeConfig
+}
+
+// numbered counts the repositories CreateRepository has made, for names of their own.
+var numbered atomic.Int64
+
+// CreateRepository creates an LFSRepository for the Git repository at gitURL that pods of the
+// given namespaces may mount, with one Secret for each pair of credentials, and returns its
+// name. The LFS endpoint is left to the repository's own configuration. The objects are deleted
+// when the test ends.
+func CreateRepository(t testing.TB, gitURL string, git, lfs transport.Credentials, namespaces ...string) string {
+	t.Helper()
+	n := numbered.Add(1)
+	name, gitSecret, lfsSecret := fmt.Sprintf("models-%d", n), fmt.Sprintf("git-%d", n), fmt.Sprintf("lfs-%d", n)
+	for secret, creds := range map[string]transport.Credentials{gitSecret: git, lfsSecret: lfs} {
+		Create(t, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: secret},
+			Type:       corev1.SecretTypeBasicAuth,
+			StringData: map[string]string{corev1.BasicAuthUsernameKey: creds.Username, corev1.BasicAuthPasswordKey: creds.Password},
+		})
+	}
+	Create(t, &repository.LFSRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: repository.Spec{
+			Git:               repository.Git{URL: gitURL, CredentialsSecretRef: &repository.SecretRef{Name: gitSecret}},
+			LFS:               &repository.LFS{CredentialsSecretRef: &repository.SecretRef{Name: lfsSecret}},
+			AllowedNamespaces: namespaces,
+		},
+	})
+	return name
 }
 
 // EnsureNamespace creates a namespace unless it exists. It stays for the rest of the test run:
