@@ -1,9 +1,8 @@
 GO ?= go
 HELM ?= helm
-CONTROLLER_GEN ?= $(GO) run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 ENVTEST ?= $(GO) run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25
 
-.PHONY: build test test-servers test-servers-stop sanity lint generate manifests render verify-generated
+.PHONY: build test test-servers test-servers-stop sanity lint render verify-generated
 
 # The version a build reports: the tag of the commit, or the commit when it has none.
 VERSION ?= $(shell git describe --tags --always --dirty)
@@ -32,19 +31,12 @@ sanity:
 lint:
 	golangci-lint run
 
-generate:
-	$(CONTROLLER_GEN) object paths=./internal/repository
-
-# The CRD goes into the chart, which installs it.
-manifests:
-	$(CONTROLLER_GEN) crd paths=./internal/repository output:crd:dir=charts/gitlfs-csi/crds
-
 # The manifest for an install without Helm: the chart with its default values, after the
 # namespace it is installed into.
 render:
 	{ printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: gitlfs-csi\n'; \
-	  $(HELM) template gitlfs-csi charts/gitlfs-csi --namespace gitlfs-csi --include-crds; } > deploy/gitlfs-csi.yaml
+	  $(HELM) template gitlfs-csi charts/gitlfs-csi --namespace gitlfs-csi; } > deploy/gitlfs-csi.yaml
 
-# Fails when the generated files are not what the Go types and the chart produce.
-verify-generated: generate manifests render
-	git diff --exit-code -- charts/gitlfs-csi/crds deploy internal/repository/zz_generated.deepcopy.go
+# Fails when the manifest is not what the chart produces.
+verify-generated: render
+	git diff --exit-code -- deploy
