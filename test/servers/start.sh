@@ -101,7 +101,11 @@ seed() {
 
   # A branch the tests move between commits. It starts at the first commit.
   git branch moving "$first"
-  git push -q "http://$user:$password@127.0.0.1:$port/$user/$name.git" main moving
+  # Two tags: one that is only a name for the tip, one with a tag object of its own, on the
+  # first commit.
+  git tag light "$tip"
+  git tag -a -m "The first commit" annotated "$first"
+  git push -q "http://$user:$password@127.0.0.1:$port/$user/$name.git" main moving light annotated
 }
 
 seed example sha1
@@ -121,6 +125,8 @@ export LFSCSI_TEST_SHA256_NON_TIP_COMMITS=$plain,$with_objects
 export LFSCSI_TEST_MANIFEST=data/SHA256SUMS
 export LFSCSI_TEST_BRANCH=main
 export LFSCSI_TEST_MOVING_BRANCH=moving
+export LFSCSI_TEST_TAG=light
+export LFSCSI_TEST_ANNOTATED_TAG=annotated
 export LFSCSI_TEST_LFS_URL=$url/$user/example.git/info/lfs
 export LFSCSI_TEST_LFS_USERNAME=$user
 export LFSCSI_TEST_LFS_PASSWORD=$password
