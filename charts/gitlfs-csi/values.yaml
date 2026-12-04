@@ -11,16 +11,11 @@ livenessProbe:
   image: registry.k8s.io/sig-storage/livenessprobe:v2.20.1
 
 store:
-  # Directory on the node for fetched objects and trees. It must be one file system with room
-  # for the repositories the node's pods mount.
+  # Directory on the node for the files of the volumes its pods use. It needs room for them.
   hostPath: /var/lib/gitlfs-csi
 
 # The kubelet's root directory on the nodes.
 kubeletDir: /var/lib/kubelet
-
-lfs:
-  # LFS objects one fetch downloads at the same time.
-  concurrency: 8
 
 metrics:
   # Port of the driver container that serves Prometheus metrics at /metrics.

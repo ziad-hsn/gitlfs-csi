@@ -5,10 +5,12 @@ metadata:
 spec:
   # A volume is a mount on the node; there is nothing to attach.
   attachRequired: false
-  # The driver needs the pod's namespace to check it against the LFSRepository, and the pod's
-  # name for events.
+  # The driver needs the pod's namespace and ServiceAccount to find its credentials, and the
+  # pod's name for events.
   podInfoOnMount: true
+  # A volume is written into a pod, or is a PersistentVolume that pods share.
   volumeLifecycleModes:
     - Ephemeral
+    - Persistent
   # The volume is read-only; the kubelet must not try to change the owner of its files.
   fsGroupPolicy: None

@@ -16,11 +16,12 @@ kind: ClusterRole
 metadata:
   name: gitlfs-csi-node
 rules:
-  # The LFSRepository a volume names.
-  - apiGroups: ["gitlfs-csi.ziad-hsn.github.io"]
-    resources: ["lfsrepositories"]
+  # The ServiceAccount a pod with a volume runs as, and the Secrets that ServiceAccount links to:
+  # they hold the pod's credentials for Git and LFS servers. Pods are in any namespace.
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "secrets"]
     verbs: ["get"]
-  # Events on the pods that wait for a fetch, in the pods' namespaces.
+  # Events on the pods that wait for a clone, in the pods' namespaces.
   - apiGroups: ["events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
@@ -33,33 +34,6 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: gitlfs-csi-node
-subjects:
-  - kind: ServiceAccount
-    name: gitlfs-csi-node
-    namespace: gitlfs-csi
----
-# Source: gitlfs-csi/templates/rbac.yaml
-# The credentials of the repositories: Secrets in the driver's own namespace, nowhere else.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: gitlfs-csi-node
-  namespace: gitlfs-csi
-rules:
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
----
-# Source: gitlfs-csi/templates/rbac.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: gitlfs-csi-node
-  namespace: gitlfs-csi
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
   name: gitlfs-csi-node
 subjects:
   - kind: ServiceAccount
@@ -95,18 +69,14 @@ spec:
             - -endpoint=unix:///csi/csi.sock
             - -node-id=$(NODE_NAME)
             - -store=/store
-            - -namespace=$(POD_NAMESPACE)
-            - -lfs-concurrency=8
+            # The user and group "git" of the image: git and git-lfs do not run as root.
+            - -git-user=65532:65532
             - -metrics-address=:9810
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
           securityContext:
             # Mounting, and passing the mounts on to the kubelet, needs a privileged container.
             privileged: true
@@ -178,10 +148,12 @@ metadata:
 spec:
   # A volume is a mount on the node; there is nothing to attach.
   attachRequired: false
-  # The driver needs the pod's namespace to check it against the LFSRepository, and the pod's
-  # name for events.
+  # The driver needs the pod's namespace and ServiceAccount to find its credentials, and the
+  # pod's name for events.
   podInfoOnMount: true
+  # A volume is written into a pod, or is a PersistentVolume that pods share.
   volumeLifecycleModes:
     - Ephemeral
+    - Persistent
   # The volume is read-only; the kubelet must not try to change the owner of its files.
   fsGroupPolicy: None

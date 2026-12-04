@@ -9,11 +9,12 @@ kind: ClusterRole
 metadata:
   name: gitlfs-csi-node
 rules:
-  # The LFSRepository a volume names.
-  - apiGroups: ["gitlfs-csi.ziad-hsn.github.io"]
-    resources: ["lfsrepositories"]
+  # The ServiceAccount a pod with a volume runs as, and the Secrets that ServiceAccount links to:
+  # they hold the pod's credentials for Git and LFS servers. Pods are in any namespace.
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "secrets"]
     verbs: ["get"]
-  # Events on the pods that wait for a fetch, in the pods' namespaces.
+  # Events on the pods that wait for a clone, in the pods' namespaces.
   - apiGroups: ["events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
@@ -25,31 +26,6 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: gitlfs-csi-node
-subjects:
-  - kind: ServiceAccount
-    name: gitlfs-csi-node
-    namespace: {{ .Release.Namespace }}
----
-# The credentials of the repositories: Secrets in the driver's own namespace, nowhere else.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: gitlfs-csi-node
-  namespace: {{ .Release.Namespace }}
-rules:
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: gitlfs-csi-node
-  namespace: {{ .Release.Namespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
   name: gitlfs-csi-node
 subjects:
   - kind: ServiceAccount

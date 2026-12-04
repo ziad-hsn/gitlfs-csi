@@ -32,18 +32,14 @@ spec:
             - -endpoint=unix:///csi/csi.sock
             - -node-id=$(NODE_NAME)
             - -store=/store
-            - -namespace=$(POD_NAMESPACE)
-            - -lfs-concurrency={{ .Values.lfs.concurrency }}
+            # The user and group "git" of the image: git and git-lfs do not run as root.
+            - -git-user=65532:65532
             - -metrics-address=:{{ .Values.metrics.port }}
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
           securityContext:
             # Mounting, and passing the mounts on to the kubelet, needs a privileged container.
             privileged: true
