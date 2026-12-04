@@ -156,7 +156,7 @@ func Create(t testing.TB, obj client.Object) {
 	})
 }
 
-// crdDir returns the directory deploy/crd of the module whose tests are running.
+// crdDir returns the chart's CRD directory in the module whose tests are running.
 func crdDir() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -164,7 +164,7 @@ func crdDir() (string, error) {
 	}
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return filepath.Join(dir, "deploy", "crd"), nil
+			return filepath.Join(dir, "charts", "gitlfs-csi", "crds"), nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {

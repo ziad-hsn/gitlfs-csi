@@ -2,7 +2,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: gitlfs-csi-node
-  namespace: gitlfs-csi
+  namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -29,14 +29,14 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: gitlfs-csi-node
-    namespace: gitlfs-csi
+    namespace: {{ .Release.Namespace }}
 ---
 # The credentials of the repositories: Secrets in the driver's own namespace, nowhere else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: gitlfs-csi-node
-  namespace: gitlfs-csi
+  namespace: {{ .Release.Namespace }}
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
@@ -46,7 +46,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: gitlfs-csi-node
-  namespace: gitlfs-csi
+  namespace: {{ .Release.Namespace }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -54,4 +54,4 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: gitlfs-csi-node
-    namespace: gitlfs-csi
+    namespace: {{ .Release.Namespace }}

@@ -2,8 +2,8 @@
 // that names a Git repository and its Git LFS server, plus the credentials to reach them.
 // Pods reference a repository by name only.
 //
-// The CRD in deploy/crd and the DeepCopy methods are generated from this file by controller-gen
-// (make manifests generate).
+// The CRD in charts/gitlfs-csi/crds and the DeepCopy methods are generated from this file by
+// controller-gen (make manifests generate).
 //
 // +kubebuilder:object:generate=true
 // +groupName=gitlfs-csi.ziad-hsn.github.io

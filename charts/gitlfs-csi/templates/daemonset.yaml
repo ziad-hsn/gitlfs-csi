@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: gitlfs-csi-node
-  namespace: gitlfs-csi
+  namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: gitlfs-csi
 spec:
@@ -16,18 +16,25 @@ spec:
     spec:
       serviceAccountName: gitlfs-csi-node
       priorityClassName: system-node-critical
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
       tolerations:
-        - operator: Exists
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: driver
-          image: ghcr.io/ziad-hsn/gitlfs-csi:latest
+          image: {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - -endpoint=unix:///csi/csi.sock
             - -node-id=$(NODE_NAME)
-            - -driver-name=gitlfs-csi
             - -store=/store
             - -namespace=$(POD_NAMESPACE)
-            - -metrics-address=:9810
+            - -lfs-concurrency={{ .Values.lfs.concurrency }}
+            - -metrics-address=:{{ .Values.metrics.port }}
           env:
             - name: NODE_NAME
               valueFrom:
@@ -42,7 +49,7 @@ spec:
             privileged: true
           ports:
             - name: metrics
-              containerPort: 9810
+              containerPort: {{ .Values.metrics.port }}
             - name: healthz
               containerPort: 9808
           # Served by the liveness-probe container, which calls the driver's Probe.
@@ -53,29 +60,34 @@ spec:
             initialDelaySeconds: 10
             timeoutSeconds: 5
             failureThreshold: 5
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
-            # The driver mounts volumes into the pods' directories. Bidirectional makes those
-            # mounts appear on the host, where the kubelet and the containers find them.
+            # The driver mounts volumes into the pods' directories, at the paths the kubelet
+            # names. Bidirectional makes those mounts appear on the host, where the kubelet and
+            # the containers find them.
             - name: pods-dir
-              mountPath: /var/lib/kubelet/pods
+              mountPath: {{ .Values.kubeletDir }}/pods
               mountPropagation: Bidirectional
             - name: store
               mountPath: /store
         - name: node-driver-registrar
-          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+          image: {{ .Values.registrar.image }}
           args:
             - --csi-address=/csi/csi.sock
             # The path of the driver's socket on the host, which the kubelet uses.
-            - --kubelet-registration-path=/var/lib/kubelet/plugins/gitlfs-csi/csi.sock
+            - --kubelet-registration-path={{ .Values.kubeletDir }}/plugins/gitlfs-csi/csi.sock
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
             - name: registration-dir
               mountPath: /registration
         - name: liveness-probe
-          image: registry.k8s.io/sig-storage/livenessprobe:v2.20.1
+          image: {{ .Values.livenessProbe.image }}
           args:
             - --csi-address=/csi/csi.sock
           volumeMounts:
@@ -84,19 +96,17 @@ spec:
       volumes:
         - name: plugin-dir
           hostPath:
-            path: /var/lib/kubelet/plugins/gitlfs-csi/
+            path: {{ .Values.kubeletDir }}/plugins/gitlfs-csi/
             type: DirectoryOrCreate
         - name: registration-dir
           hostPath:
-            path: /var/lib/kubelet/plugins_registry/
+            path: {{ .Values.kubeletDir }}/plugins_registry/
             type: Directory
         - name: pods-dir
           hostPath:
-            path: /var/lib/kubelet/pods
+            path: {{ .Values.kubeletDir }}/pods
             type: Directory
-        # Fetched objects and trees. It must be one file system with room for the repositories
-        # the node's pods mount.
         - name: store
           hostPath:
-            path: /var/lib/gitlfs-csi
+            path: {{ .Values.store.hostPath }}
             type: DirectoryOrCreate

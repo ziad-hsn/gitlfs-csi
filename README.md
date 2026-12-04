@@ -25,9 +25,10 @@ its volumes through a controller service, which a driver for inline ephemeral vo
 have, so the tests that need one are skipped; `cmd/gitlfs-csi/sanity_test.go` names them.
 `make test` runs it too.
 
-The CRD in `deploy/crd` and the DeepCopy methods are generated from
-`internal/repository/types.go`. After changing a file in that package, run
-`make generate manifests`; `make verify-generated` fails when they are out of date.
+The CRD in `charts/gitlfs-csi/crds` and the DeepCopy methods are generated from
+`internal/repository/types.go`, and `deploy/gitlfs-csi.yaml` is the chart rendered with its
+default values. After changing that package or the chart, run `make generate manifests render`;
+`make verify-generated` fails when one of them is out of date.
 
 The tests use real services and fail where one is missing:
 

@@ -1,0 +1,35 @@
+image:
+  repository: ghcr.io/ziad-hsn/gitlfs-csi
+  # The chart's appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# The two sidecars of the kubernetes-csi project. Their registry has release tags only.
+registrar:
+  image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+livenessProbe:
+  image: registry.k8s.io/sig-storage/livenessprobe:v2.20.1
+
+store:
+  # Directory on the node for fetched objects and trees. It must be one file system with room
+  # for the repositories the node's pods mount.
+  hostPath: /var/lib/gitlfs-csi
+
+# The kubelet's root directory on the nodes.
+kubeletDir: /var/lib/kubelet
+
+lfs:
+  # LFS objects one fetch downloads at the same time.
+  concurrency: 8
+
+metrics:
+  # Port of the driver container that serves Prometheus metrics at /metrics.
+  port: 9810
+
+# The driver runs on every node by default.
+tolerations:
+  - operator: Exists
+nodeSelector: {}
+
+# Resources of the driver container.
+resources: {}

@@ -1,0 +1,10 @@
+apiVersion: v2
+name: gitlfs-csi
+description: A CSI driver that mounts a Git LFS repository at a pinned commit into pods as a read-only inline ephemeral volume.
+type: application
+# Both are set by the release workflow from the tag.
+version: 0.0.0
+appVersion: latest
+home: https://github.com/ziad-hsn/gitlfs-csi
+sources:
+  - https://github.com/ziad-hsn/gitlfs-csi
