@@ -52,7 +52,7 @@ func testCtx(t *testing.T) context.Context {
 func source(t *testing.T) Source {
 	t.Helper()
 	repo := gittest.Repositories(t)[0]
-	return Source{URL: repo.URL, Commit: repo.NonTip[0], Credential: gittest.Credential(t)}
+	return Source{URL: repo.URL, Commit: repo.NonTip[0], Credentials: gittest.Credentials(t)}
 }
 
 func names(t *testing.T, dir string) []string {
@@ -182,7 +182,7 @@ func TestReferences(t *testing.T) {
 func TestEnsureOutlivesItsCaller(t *testing.T) {
 	s, clones := openStore(t, t.TempDir())
 	repo := gittest.Repositories(t)[0]
-	src := Source{URL: repo.URL, Commit: repo.Tip, Credential: gittest.Credential(t)}
+	src := Source{URL: repo.URL, Commit: repo.Tip, Credentials: gittest.Credentials(t)}
 	if err := s.AddReference("volume", "/pods/1/target"); err != nil {
 		t.Fatal(err)
 	}

@@ -68,14 +68,14 @@ func serverOf(t testing.TB, raw string) string {
 	return u.Scheme + "://" + u.Host
 }
 
-// credential returns the credential for the test server.
-func credential(t testing.TB) *askpass.Credential {
+// credentials returns the credential for the test server.
+func credentials(t testing.TB) []askpass.Credential {
 	t.Helper()
-	return &askpass.Credential{
+	return []askpass.Credential{{
+		URL:      serverOf(t, mustEnv(t, "LFSCSI_TEST_GIT_URL")),
 		Username: mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"),
 		Password: mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD"),
-		Servers:  []string{serverOf(t, mustEnv(t, "LFSCSI_TEST_GIT_URL"))},
-	}
+	}}
 }
 
 func testRunner(t testing.TB, noProgress time.Duration) *Runner {
@@ -113,7 +113,7 @@ func testCtx(t testing.TB) context.Context {
 func request(t testing.TB, repositoryURL string) Request {
 	t.Helper()
 	dir := t.TempDir()
-	return Request{URL: repositoryURL, Tree: filepath.Join(dir, "tree"), Scratch: filepath.Join(dir, "scratch"), Credential: credential(t)}
+	return Request{URL: repositoryURL, Tree: filepath.Join(dir, "tree"), Scratch: filepath.Join(dir, "scratch"), Credentials: credentials(t)}
 }
 
 // plainClone checks a commit out the way a user with git and git-lfs installed does, and
@@ -321,9 +321,9 @@ func TestCloneNeedsACredentialForTheServer(t *testing.T) {
 		name string
 		edit func(*Request)
 	}{
-		{"no credential", func(q *Request) { q.Credential = nil }},
-		{"a credential for another server", func(q *Request) { q.Credential.Servers = []string{"https://git.example.test"} }},
-		{"a wrong password", func(q *Request) { q.Credential.Password = "not-the-password" }},
+		{"no credential", func(q *Request) { q.Credentials = nil }},
+		{"a credential for another server", func(q *Request) { q.Credentials[0].URL = "https://git.example.test" }},
+		{"a wrong password", func(q *Request) { q.Credentials[0].Password = "not-the-password" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := request(t, repo.url)
@@ -400,7 +400,7 @@ func TestCloneStopsWithoutProgressAndHidesThePassword(t *testing.T) {
 	req := request(t, silentServer(t))
 	req.Commit = strings.Repeat("ab", 20)
 	const planted = "planted-password-5c1f0e"
-	req.Credential = &askpass.Credential{Username: "someone", Password: planted, Servers: []string{serverOf(t, req.URL)}}
+	req.Credentials = []askpass.Credential{{URL: serverOf(t, req.URL), Username: "someone", Password: planted}}
 
 	type result struct {
 		err  error
@@ -446,7 +446,7 @@ func TestCancelStopsGit(t *testing.T) {
 	r := testRunner(t, 0)
 	req := request(t, silentServer(t))
 	req.Commit = strings.Repeat("ab", 20)
-	req.Credential = nil
+	req.Credentials = nil
 	ctx, cancel := context.WithCancel(testCtx(t))
 	done := make(chan error, 1)
 	go func() {
@@ -645,9 +645,9 @@ func TestReasons(t *testing.T) {
 		edit func(*Request)
 		want Reason
 	}{
-		{"a wrong password", func(q *Request) { q.Credential.Password = "not-the-password" }, ReasonCredential},
-		{"no credential", func(q *Request) { q.Credential = nil }, ReasonCredential},
-		{"a credential for another server", func(q *Request) { q.Credential.Servers = []string{"https://git.example.test"} }, ReasonCredential},
+		{"a wrong password", func(q *Request) { q.Credentials[0].Password = "not-the-password" }, ReasonCredential},
+		{"no credential", func(q *Request) { q.Credentials = nil }, ReasonCredential},
+		{"a credential for another server", func(q *Request) { q.Credentials[0].URL = "https://git.example.test" }, ReasonCredential},
 		{"a repository the server does not have", func(q *Request) { q.URL = server + "/tester/absent.git" }, ReasonNoRepository},
 		{"a commit the repository does not have", func(q *Request) { q.Commit = strings.Repeat("ab", 20) }, ReasonNoCommit},
 		{"a port nothing listens on", func(q *Request) { q.URL = nothingListens }, ReasonUnreachable},
@@ -690,4 +690,63 @@ func TestCloneWithAnLFSURL(t *testing.T) {
 	if _, err := r.Clone(testCtx(t), bad); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("want ErrInvalid for an LFS URL that is not http, got %v", err)
 	}
+}
+
+// Git and git-lfs name the repository when they ask, so of the credentials for a server the one
+// closest to the repository is used, and one for another repository is not.
+func TestCloneTakesTheCredentialClosestToTheRepository(t *testing.T) {
+	r := testRunner(t, 0)
+	repo := repositories(t)[0]
+	good := credentials(t)[0]
+	wrong := good
+	wrong.Password = "not-the-password"
+	at := func(c askpass.Credential, url string) askpass.Credential {
+		c.URL = url
+		return c
+	}
+	server := serverOf(t, repo.url)
+	owner := repo.url[:strings.LastIndex(repo.url, "/")]
+	another := owner + "/another.git"
+	want := listing(t, plainClone(t, repo.url, repo.tip))
+	for _, tc := range []struct {
+		name        string
+		credentials []askpass.Credential
+		cloned      bool
+	}{
+		{"the repository's own, not the server's", []askpass.Credential{at(wrong, server), at(good, repo.url)}, true},
+		{"the same two in the other order", []askpass.Credential{at(good, repo.url), at(wrong, server)}, true},
+		{"the owner's, not the server's", []askpass.Credential{at(wrong, server), at(good, owner)}, true},
+		{"the repository's own, not the owner's", []askpass.Credential{at(wrong, owner), at(good, repo.url)}, true},
+		{"the server's, not another repository's", []askpass.Credential{at(good, server), at(wrong, another)}, true},
+		{"the server's wrong one is not passed over", []askpass.Credential{at(wrong, repo.url), at(good, server)}, false},
+		{"only another repository's", []askpass.Credential{at(good, another)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Commit, req.Credentials = repo.tip, tc.credentials
+			_, err := r.Clone(testCtx(t), req)
+			if !tc.cloned {
+				if ge, ok := errors.AsType[*Error](err); !ok || ge.Reason() != ReasonCredential {
+					t.Fatalf("want a clone refused for its credential, got %v", err)
+				}
+				absent(t, req)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The files in LFS are there, so git-lfs got the credential too.
+			if got := listing(t, req.Tree); !slices.Equal(got, want) {
+				t.Fatal("the tree differs from a plain clone")
+			}
+		})
+	}
+	t.Run("two credentials for one URL", func(t *testing.T) {
+		req := request(t, repo.url)
+		req.Commit, req.Credentials = repo.tip, []askpass.Credential{at(good, server), at(wrong, server+"/")}
+		if _, err := r.Clone(testCtx(t), req); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("want ErrInvalid, got %v", err)
+		}
+		absent(t, req)
+	})
 }

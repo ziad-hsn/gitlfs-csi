@@ -41,8 +41,10 @@ type Request struct {
 	// LFSURL is the LFS endpoint. Empty leaves it to git-lfs: the repository's .lfsconfig, or
 	// the repository URL followed by /info/lfs.
 	LFSURL string
-	// Credential is what git and git-lfs get when one of its servers asks. Nil sends none.
-	Credential *askpass.Credential
+	// Credentials are what git and git-lfs may get when a server asks: each URL gets the
+	// credential whose own URL is that URL or the closest one above it, and no other. None
+	// sends none.
+	Credentials []askpass.Credential
 	// NoProgress is how long this clone may make no progress. Zero keeps the Runner's time.
 	NoProgress time.Duration
 }
@@ -100,10 +102,10 @@ func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err err
 		noProgress = r.noProgress
 	}
 	var extra []string
-	if req.Credential != nil {
-		id, err := r.askpass.Add(*req.Credential)
+	if len(req.Credentials) > 0 {
+		id, err := r.askpass.Add(req.Credentials)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 		defer r.askpass.Remove(id)
 		extra = r.askpass.Environ(id, r.program)

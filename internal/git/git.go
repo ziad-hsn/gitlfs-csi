@@ -139,6 +139,9 @@ func (r *Runner) environ(noProgress time.Duration, lfsURL string, extra []string
 		{"http.lowSpeedLimit", "1"},
 		{"http.lowSpeedTime", seconds},
 		{"lfs.activitytimeout", seconds},
+		// Git and git-lfs then name the repository when they ask for a credential, not only
+		// the server, so a credential for one repository can be told from one for the server.
+		{"credential.useHttpPath", "true"},
 	}
 	if lfsURL != "" {
 		settings = append(settings, [2]string{"lfs.url", lfsURL})

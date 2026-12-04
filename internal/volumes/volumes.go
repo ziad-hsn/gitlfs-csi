@@ -49,8 +49,8 @@ type Source struct {
 	Commit, Branch, Tag string
 	// LFSURL is the LFS endpoint, when it is not the one the repository names.
 	LFSURL string
-	// Credential is what the Git and LFS servers get when they ask. Nil sends none.
-	Credential *askpass.Credential
+	// Credentials are what the Git and LFS servers may get when they ask; see git.Request.
+	Credentials []askpass.Credential
 	// NoProgress is how long the clone may make no progress. Zero keeps the default.
 	NoProgress time.Duration
 }
@@ -316,7 +316,7 @@ func (s *Store) clone(ctx context.Context, key string, src Source) error {
 	_, err = s.cloner.Clone(ctx, git.Request{
 		URL: src.URL, Commit: src.Commit, Branch: src.Branch, Tag: src.Tag, LFSURL: src.LFSURL,
 		Tree: filepath.Join(volume, treeName), Scratch: filepath.Join(work, "scratch"),
-		Credential: src.Credential, NoProgress: src.NoProgress,
+		Credentials: src.Credentials, NoProgress: src.NoProgress,
 	})
 	if err != nil {
 		return err

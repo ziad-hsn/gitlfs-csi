@@ -85,18 +85,18 @@ func Repositories(t testing.TB) []Repository {
 	}
 }
 
-// Credential returns the credential for the server of the test repositories.
-func Credential(t testing.TB) *askpass.Credential {
+// Credentials returns the credential for the server of the test repositories.
+func Credentials(t testing.TB) []askpass.Credential {
 	t.Helper()
 	u, err := url.Parse(mustEnv(t, "LFSCSI_TEST_GIT_URL"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &askpass.Credential{
+	return []askpass.Credential{{
+		URL:      u.Scheme + "://" + u.Host,
 		Username: mustEnv(t, "LFSCSI_TEST_GIT_USERNAME"),
 		Password: mustEnv(t, "LFSCSI_TEST_GIT_PASSWORD"),
-		Servers:  []string{u.Scheme + "://" + u.Host},
-	}
+	}}
 }
 
 // SilentServer returns the URL of a server that accepts connections and never answers.
