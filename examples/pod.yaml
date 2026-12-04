@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: reader
+  namespace: default
+spec:
+  containers:
+    - name: reader
+      image: busybox
+      command: ["ls", "-lR", "/models"]
+      volumeMounts:
+        - name: models
+          mountPath: /models
+          readOnly: true
+  volumes:
+    - name: models
+      csi:
+        driver: gitlfs-csi
+        readOnly: true
+        volumeAttributes:
+          # The name of an LFSRepository, and the full id of the commit to mount.
+          repository: models
+          revision: 0123456789abcdef0123456789abcdef01234567

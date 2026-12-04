@@ -1,8 +1,15 @@
 package csi
 
 import (
+	"maps"
+	"os"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/yaml"
+
+	"github.com/ziad-hsn/gitlfs-csi/internal/repository/repositorytest"
 )
 
 const goodRev = "0123456789abcdef0123456789abcdef01234567"
@@ -83,5 +90,37 @@ func TestParseVolumeAttributes(t *testing.T) {
 func TestParseVolumeAttributesNilContext(t *testing.T) {
 	if _, err := parseVolumeAttributes(nil, true); err == nil {
 		t.Fatal("nil context must be rejected")
+	}
+}
+
+// The pod in the README is applied as it is written: the API server accepts it, and its volume
+// is one the driver publishes.
+func TestExamplePod(t *testing.T) {
+	data, err := os.ReadFile("../../examples/pod.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pod corev1.Pod
+	if err := yaml.UnmarshalStrict(data, &pod); err != nil {
+		t.Fatal(err)
+	}
+	repositorytest.Create(t, &pod)
+
+	if len(pod.Spec.Volumes) != 1 || pod.Spec.Volumes[0].CSI == nil {
+		t.Fatalf("the example has no inline CSI volume: %+v", pod.Spec.Volumes)
+	}
+	volume := pod.Spec.Volumes[0].CSI
+	if volume.Driver != "gitlfs-csi" || volume.FSType != nil {
+		t.Fatalf("driver %q, fsType %v", volume.Driver, volume.FSType)
+	}
+	// What the kubelet sends for it: the pod's attributes and its own keys.
+	volumeContext := map[string]string{ctxEphemeral: "true", ctxPodNS: pod.Namespace, ctxPodName: pod.Name, ctxPodUID: string(pod.UID)}
+	maps.Copy(volumeContext, volume.VolumeAttributes)
+	attrs, err := parseVolumeAttributes(volumeContext, volume.ReadOnly != nil && *volume.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attrs.Repository != "models" || attrs.PodNamespace != "default" {
+		t.Fatalf("%+v", attrs)
 	}
 }
