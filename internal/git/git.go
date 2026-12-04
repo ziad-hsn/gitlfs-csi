@@ -127,7 +127,7 @@ var inherited = []string{
 
 // environ builds git's environment. settings are git configuration, given through the
 // environment so that no configuration file is needed.
-func (r *Runner) environ(noProgress time.Duration, extra []string) []string {
+func (r *Runner) environ(noProgress time.Duration, lfsURL string, extra []string) []string {
 	seconds := strconv.FormatInt(int64(noProgress/time.Second), 10)
 	settings := [][2]string{
 		// What "git lfs install" writes.
@@ -139,6 +139,9 @@ func (r *Runner) environ(noProgress time.Duration, extra []string) []string {
 		{"http.lowSpeedLimit", "1"},
 		{"http.lowSpeedTime", seconds},
 		{"lfs.activitytimeout", seconds},
+	}
+	if lfsURL != "" {
+		settings = append(settings, [2]string{"lfs.url", lfsURL})
 	}
 	env := []string{
 		"PATH=" + r.path,

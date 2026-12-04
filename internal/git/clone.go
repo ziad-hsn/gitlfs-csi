@@ -38,6 +38,9 @@ type Request struct {
 	// while the clone runs and is removed when it ends. Neither exists yet; their parents do.
 	Tree    string
 	Scratch string
+	// LFSURL is the LFS endpoint. Empty leaves it to git-lfs: the repository's .lfsconfig, or
+	// the repository URL followed by /info/lfs.
+	LFSURL string
 	// Credential is what git and git-lfs get when one of its servers asks. Nil sends none.
 	Credential *askpass.Credential
 	// NoProgress is how long this clone may make no progress. Zero keeps the Runner's time.
@@ -87,6 +90,11 @@ func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err err
 	case strings.HasPrefix(req.Branch, "-") || strings.HasPrefix(req.Tag, "-"):
 		return "", fmt.Errorf("%w: a branch or tag name cannot start with a dash", ErrInvalid)
 	}
+	if req.LFSURL != "" {
+		if err := checkURL(req.LFSURL); err != nil {
+			return "", fmt.Errorf("LFS URL: %w", err)
+		}
+	}
 	noProgress := req.NoProgress
 	if noProgress == 0 {
 		noProgress = r.noProgress
@@ -100,7 +108,7 @@ func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err err
 		defer r.askpass.Remove(id)
 		extra = r.askpass.Environ(id, r.program)
 	}
-	env := r.environ(noProgress, extra)
+	env := r.environ(noProgress, req.LFSURL, extra)
 
 	if err := r.mkdir(req.Scratch, 0o700); err != nil {
 		return "", err

@@ -628,3 +628,66 @@ func moveBranch(t *testing.T, repositoryURL, branch, commit string) {
 		}
 	}
 }
+
+// Git's messages for the failures a clone can meet are told apart.
+func TestReasons(t *testing.T) {
+	r := testRunner(t, 3*time.Second)
+	repo := repositories(t)[0]
+	server := serverOf(t, repo.url)
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nothingListens := "http://" + closed.Addr().String() + "/repo.git"
+	closed.Close()
+	for _, tc := range []struct {
+		name string
+		edit func(*Request)
+		want Reason
+	}{
+		{"a wrong password", func(q *Request) { q.Credential.Password = "not-the-password" }, ReasonCredential},
+		{"no credential", func(q *Request) { q.Credential = nil }, ReasonCredential},
+		{"a credential for another server", func(q *Request) { q.Credential.Servers = []string{"https://git.example.test"} }, ReasonCredential},
+		{"a repository the server does not have", func(q *Request) { q.URL = server + "/tester/absent.git" }, ReasonNoRepository},
+		{"a commit the repository does not have", func(q *Request) { q.Commit = strings.Repeat("ab", 20) }, ReasonNoCommit},
+		{"a port nothing listens on", func(q *Request) { q.URL = nothingListens }, ReasonUnreachable},
+		{"a host name that does not resolve", func(q *Request) { q.URL = "http://no-such-host.invalid/repo.git" }, ReasonUnreachable},
+		{"a server that goes silent", func(q *Request) { q.URL = silentServer(t) }, ReasonUnreachable},
+		{"an LFS endpoint that does not exist", func(q *Request) { q.LFSURL = server + "/tester/absent.git/info/lfs" }, ReasonLFS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Commit = repo.tip
+			tc.edit(&req)
+			_, err := r.Clone(testCtx(t), req)
+			ge, ok := errors.AsType[*Error](err)
+			if !ok {
+				t.Fatalf("want a failed git command, got %v", err)
+			}
+			if got := ge.Reason(); got != tc.want {
+				t.Fatalf("reason %d, want %d; git said: %s", got, tc.want, strings.TrimSpace(ge.Stderr))
+			}
+			absent(t, req)
+		})
+	}
+}
+
+// The LFS endpoint given in the request is the one git-lfs uses.
+func TestCloneWithAnLFSURL(t *testing.T) {
+	r := testRunner(t, 0)
+	repo := repositories(t)[0]
+	req := request(t, repo.url)
+	req.Commit = repo.tip
+	req.LFSURL = mustEnv(t, "LFSCSI_TEST_LFS_URL")
+	if _, err := r.Clone(testCtx(t), req); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := listing(t, req.Tree), listing(t, plainClone(t, repo.url, repo.tip)); !slices.Equal(got, want) {
+		t.Fatal("the tree differs from a plain clone")
+	}
+	bad := request(t, repo.url)
+	bad.Commit, bad.LFSURL = repo.tip, "ext::sh -c x"
+	if _, err := r.Clone(testCtx(t), bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("want ErrInvalid for an LFS URL that is not http, got %v", err)
+	}
+}
