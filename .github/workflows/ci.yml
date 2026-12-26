@@ -30,7 +30,11 @@ jobs:
         run: go run github.com/google/go-licenses@latest check ./cmd/gitlfs-csi --disallowed_types=forbidden,restricted,unknown
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-      - name: Start a Git server and an LFS server
+      - name: The programs the tests run
+        run: |
+          git --version
+          git lfs version
+      - name: Start a Git server with LFS
         run: make test-servers
       - name: Let the tests mount in a user namespace
         # The runner's kernel refuses that to ordinary processes unless this is switched off.
@@ -58,7 +62,16 @@ jobs:
       - name: The image runs and carries the licence texts
         run: |
           docker run --rm "$IMAGE" -version
-          docker export "$(docker create "$IMAGE")" | tar -t | grep -q '^licenses/github.com/ziad-hsn/gitlfs-csi/LICENSE$'
+          docker export "$(docker create "$IMAGE")" | tar -t > files.txt
+          grep -q '^licenses/github.com/ziad-hsn/gitlfs-csi/LICENSE$' files.txt
+          grep -q '^usr/share/doc/git/copyright$' files.txt
+          grep -q '^usr/share/doc/git-lfs/copyright$' files.txt
+      - name: The image has git, git-lfs and the user git runs as
+        run: |
+          docker run --rm --entrypoint git "$IMAGE" --version
+          docker run --rm --entrypoint git "$IMAGE" lfs version
+          test "$(docker run --rm --entrypoint id "$IMAGE" -u git)" = 65532
+          test "$(docker run --rm --entrypoint id "$IMAGE" -g git)" = 65532
       - name: Push
         if: github.event_name == 'push'
         run: |

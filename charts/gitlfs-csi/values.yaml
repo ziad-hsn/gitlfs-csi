@@ -17,8 +17,14 @@ store:
 # The kubelet's root directory on the nodes.
 kubeletDir: /var/lib/kubelet
 
+provisioner:
+  # Provisioners that run. One of them works at a time; the others wait for its lease.
+  replicas: 1
+  # Resources of the provisioner container.
+  resources: {}
+
 metrics:
-  # Port of the driver container that serves Prometheus metrics at /metrics.
+  # Port of the driver and provisioner containers that serves Prometheus metrics at /metrics.
   port: 9810
 
 # The driver runs on every node by default.

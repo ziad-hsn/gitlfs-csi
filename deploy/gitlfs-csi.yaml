@@ -3,12 +3,62 @@ kind: Namespace
 metadata:
   name: gitlfs-csi
 ---
+# Source: gitlfs-csi/templates/provisioner.yaml
+# The provisioner makes the PersistentVolume for a claim whose StorageClass names the driver.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitlfs-csi-provisioner
+  namespace: gitlfs-csi
+---
 # Source: gitlfs-csi/templates/rbac.yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: gitlfs-csi-node
   namespace: gitlfs-csi
+---
+# Source: gitlfs-csi/templates/storageclass.yaml
+# A claim that names this class, and carries the driver's annotations, gets its volume from the
+# provisioner.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gitlfs-csi
+provisioner: gitlfs-csi
+# A volume is a name for one commit of a repository; it goes with its claim.
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+---
+# Source: gitlfs-csi/templates/provisioner.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gitlfs-csi-provisioner
+rules:
+  # What the Kubernetes provisioning library does: it watches claims and StorageClasses, writes
+  # the volume for a claim, and removes the volume object when its claim is gone.
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list", "watch"]
+  # Events on claims: the library's, and the driver's own.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch", "create", "update", "patch"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  # The ServiceAccount a claim names, and the Secrets that ServiceAccount links to: they hold the
+  # credential for looking up the claim's branch or tag. Claims are in any namespace.
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "secrets"]
+    verbs: ["get"]
 ---
 # Source: gitlfs-csi/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -26,6 +76,20 @@ rules:
     resources: ["events"]
     verbs: ["create", "patch"]
 ---
+# Source: gitlfs-csi/templates/provisioner.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gitlfs-csi-provisioner
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gitlfs-csi-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: gitlfs-csi-provisioner
+    namespace: gitlfs-csi
+---
 # Source: gitlfs-csi/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -38,6 +102,33 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: gitlfs-csi-node
+    namespace: gitlfs-csi
+---
+# Source: gitlfs-csi/templates/provisioner.yaml
+# The lease through which the provisioners agree on which of them works.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitlfs-csi-provisioner
+  namespace: gitlfs-csi
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "watch", "list", "delete", "update", "create"]
+---
+# Source: gitlfs-csi/templates/provisioner.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitlfs-csi-provisioner
+  namespace: gitlfs-csi
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitlfs-csi-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: gitlfs-csi-provisioner
     namespace: gitlfs-csi
 ---
 # Source: gitlfs-csi/templates/daemonset.yaml
@@ -139,6 +230,70 @@ spec:
           hostPath:
             path: /var/lib/gitlfs-csi
             type: DirectoryOrCreate
+---
+# Source: gitlfs-csi/templates/provisioner.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitlfs-csi-provisioner
+  namespace: gitlfs-csi
+  labels:
+    app.kubernetes.io/name: gitlfs-csi-provisioner
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitlfs-csi-provisioner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitlfs-csi-provisioner
+    spec:
+      serviceAccountName: gitlfs-csi-provisioner
+      priorityClassName: system-cluster-critical
+      # The provisioner mounts nothing, so the whole pod runs as the user "git" of the image.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: provisioner
+          image: ghcr.io/ziad-hsn/gitlfs-csi:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - -provisioner
+            - -leader-election-namespace=$(POD_NAMESPACE)
+            - -metrics-address=:9810
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: metrics
+              containerPort: 9810
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 5
+          volumeMounts:
+            # What git writes while it looks up a branch or tag, and the socket git asks for
+            # credentials on.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 # Source: gitlfs-csi/templates/csidriver.yaml
 apiVersion: storage.k8s.io/v1

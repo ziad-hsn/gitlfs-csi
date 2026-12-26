@@ -1,0 +1,10 @@
+# A claim that names this class, and carries the driver's annotations, gets its volume from the
+# provisioner.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gitlfs-csi
+provisioner: gitlfs-csi
+# A volume is a name for one commit of a repository; it goes with its claim.
+reclaimPolicy: Delete
+volumeBindingMode: Immediate

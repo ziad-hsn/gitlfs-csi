@@ -1,0 +1,22 @@
+# A claim for the files of a repository. Pods on any number of nodes can use it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: project
+  annotations:
+    gitlfs-csi.ziad-hsn.github.io/repository: https://git.example.com/team/project.git
+    # One of commit, branch and tag; or a commit together with the branch it has to be on. A
+    # branch or a tag is looked up once, when the claim gets its volume: every pod then sees
+    # that commit for as long as the claim exists.
+    gitlfs-csi.ziad-hsn.github.io/branch: main
+    # The ServiceAccount whose Secrets hold the credential for that lookup. Without the
+    # annotation it is the ServiceAccount "default".
+    gitlfs-csi.ziad-hsn.github.io/service-account: git-reader
+spec:
+  storageClassName: gitlfs-csi
+  accessModes:
+    - ReadOnlyMany
+  resources:
+    requests:
+      # A claim has to name a size. The driver does not use it.
+      storage: 1Gi
