@@ -89,8 +89,7 @@ names them. `make test` runs it too.
 chart. They are written with [Ginkgo](https://onsi.github.io/ginkgo/) and the Kubernetes e2e
 framework, as the tests of
 [csi-driver-nfs](https://github.com/kubernetes-csi/csi-driver-nfs/tree/master/test/e2e) are.
-`test/external-e2e` runs the storage tests of the Kubernetes e2e suite for external drivers. CI
-runs both on a kind cluster with a control plane and two workers, `test/e2e/kind.yaml`. With
+CI runs them on a kind cluster with a control plane and two workers, `test/e2e/kind.yaml`. With
 [kind](https://kind.sigs.k8s.io/) and `kubectl` installed:
 
 ```sh
@@ -100,18 +99,17 @@ kind load docker-image --name gitlfs-csi gitlfs-csi:e2e
 make e2e-servers               # a Git server with LFS in the cluster
 . bin/e2e-servers.env          # where it is, for the tests
 LFSCSI_TEST_IMAGE=gitlfs-csi:e2e make e2e
-LFSCSI_TEST_IMAGE=gitlfs-csi:e2e KUBERNETES_VERSION=v1.37.0 make e2e-external
 ```
 
 `make e2e-servers` runs the Gitea server of the tests in the cluster, at the address of a node and
 port 30080, so that pods and the machine that runs the tests reach it at the same URL. It writes
-the variables of the table above to `bin/e2e-servers.env`. `make e2e` and `make e2e-external`
-install the chart with the image `LFSCSI_TEST_IMAGE`, which the nodes have to hold already, run,
-and uninstall it. `KUBERNETES_VERSION` is the cluster's release, whose e2e suite is run.
+the variables of the table above to `bin/e2e-servers.env`. `make e2e` installs the chart with the
+image `LFSCSI_TEST_IMAGE`, which the nodes have to hold already, runs the tests and uninstalls it.
 
-The storage suite sees the driver through `test/external-e2e/testdriver.yaml`: an inline volume
-marked read-only, so the suite runs the tests that only read a volume and skips those that write.
-The claims the suite makes carry none of the driver's annotations; `test/e2e` tests claims.
+The storage tests of the Kubernetes e2e suite for external drivers are not run. Their one test of
+a read-only inline volume marks only the container's mount read-only, and the driver refuses a
+volume that the pod does not mark `readOnly: true`, as the Secrets Store, cert-manager and SPIFFE
+CSI drivers do; those do not run that suite either.
 
 ## Generated files
 

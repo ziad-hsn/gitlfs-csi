@@ -53,8 +53,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LFSCSI_TEST_IMAGE: gitlfs-csi:e2e
-      # The release of the cluster's node image below, whose e2e suite make e2e-external runs.
-      KUBERNETES_VERSION: v1.37.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -81,10 +79,6 @@ jobs:
         run: |
           . bin/e2e-servers.env
           make e2e
-      - name: Storage tests of the Kubernetes e2e suite
-        run: |
-          . bin/e2e-servers.env
-          make e2e-external
 
   image:
     needs: test
