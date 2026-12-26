@@ -2,7 +2,7 @@
 
 ## Build and test
 
-You need Go (the version in `go.mod`), `golangci-lint`, Helm, Docker, `git` and `git-lfs`.
+You need Go (the version in `go.mod`), `golangci-lint`, Helm 4, Docker, `git` and `git-lfs`.
 
 ```sh
 make build
@@ -114,9 +114,9 @@ The claims the suite makes carry none of the driver's annotations; `test/e2e` te
 
 ## Generated files
 
-`deploy/gitlfs-csi.yaml` is the chart rendered with its default values. After changing the
-chart, run `make render`. `make verify-generated` fails when the file is out of date, and so
-does CI.
+`deploy/gitlfs-csi.yaml` is the chart rendered with its default values, by Helm v4.3.3, the
+version CI installs; another version can lay the file out differently. After changing the chart,
+run `make render`. `make verify-generated` fails when the file is out of date, and so does CI.
 
 ## Changes
 
