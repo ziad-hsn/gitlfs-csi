@@ -44,6 +44,40 @@ jobs:
           . bin/test-servers.env
           make test TESTFLAGS=-race
 
+  e2e:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      LFSCSI_TEST_IMAGE: gitlfs-csi:e2e
+      # The release of the cluster's node image below, whose e2e suite make e2e-external runs.
+      KUBERNETES_VERSION: v1.37.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the image
+        run: docker build --build-arg "VERSION=$(git describe --tags --always)" --tag "$LFSCSI_TEST_IMAGE" .
+      - name: Start a cluster with a control plane and two workers
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          config: test/e2e/kind.yaml
+          cluster_name: gitlfs-csi
+      - name: Put the image on the nodes
+        run: kind load docker-image --name gitlfs-csi "$LFSCSI_TEST_IMAGE"
+      - name: Start a Git server with LFS in the cluster
+        run: make e2e-servers
+      - name: Cluster tests
+        run: |
+          . bin/e2e-servers.env
+          make e2e
+      - name: Storage tests of the Kubernetes e2e suite
+        run: |
+          . bin/e2e-servers.env
+          make e2e-external
+
   image:
     needs: test
     runs-on: ubuntu-latest

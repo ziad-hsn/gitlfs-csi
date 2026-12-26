@@ -36,6 +36,7 @@ To run the tests against other servers, set the variables yourself:
 | `LFSCSI_TEST_GIT_USERNAME` | Basic-auth user name, for the Git server and its LFS |
 | `LFSCSI_TEST_GIT_PASSWORD` | Basic-auth password or access token |
 | `LFSCSI_TEST_GIT_REDIRECT_URL` | A URL the Git server answers with a redirect to a repository that has the first of `LFSCSI_TEST_NON_TIP_COMMITS`, such as the old URL of a renamed copy of the test repository |
+| `LFSCSI_TEST_PUBLIC_GIT_URL` | A repository that anyone may read and that has `LFSCSI_TEST_COMMIT`, such as a public copy of the test repository |
 | `LFSCSI_TEST_COMMIT` | Commit whose tree contains the manifest |
 | `LFSCSI_TEST_MANIFEST` | Path of the manifest in that tree |
 | `LFSCSI_TEST_NON_TIP_COMMITS` | Comma-separated commits that have a parent and that no branch or tag points at: first one without LFS files, last one with them |
@@ -50,7 +51,7 @@ To run the tests against other servers, set the variables yourself:
 
 The manifest is the output of `sha256sum` run in its own directory over every other file there.
 It lists files stored in Git and files stored in LFS; the latter are named `*.bin`. The
-repositories are private. The first of the non-tip commits has no files in LFS and is cloned by
+two test repositories are private. The first of the non-tip commits has no files in LFS and is cloned by
 many tests, so it should be small. Both repositories hold the same files, so that every test
 runs against both object formats.
 
@@ -80,6 +81,36 @@ the conformance tests of the kubernetes-csi project, against a running driver. T
 its volumes through a CSI controller service. The driver has none: its provisioner writes the
 volumes for claims itself. The tests that need one are skipped; `cmd/gitlfs-csi/sanity_test.go`
 names them. `make test` runs it too.
+
+## Cluster tests
+
+`test/e2e` holds tests that run against a Kubernetes cluster with the driver installed from the
+chart. They are written with [Ginkgo](https://onsi.github.io/ginkgo/) and the Kubernetes e2e
+framework, as the tests of
+[csi-driver-nfs](https://github.com/kubernetes-csi/csi-driver-nfs/tree/master/test/e2e) are.
+`test/external-e2e` runs the storage tests of the Kubernetes e2e suite for external drivers. CI
+runs both on a kind cluster with a control plane and two workers, `test/e2e/kind.yaml`. With
+[kind](https://kind.sigs.k8s.io/) and `kubectl` installed:
+
+```sh
+kind create cluster --name gitlfs-csi --config test/e2e/kind.yaml
+docker build --tag gitlfs-csi:e2e .
+kind load docker-image --name gitlfs-csi gitlfs-csi:e2e
+make e2e-servers               # a Git server with LFS in the cluster
+. bin/e2e-servers.env          # where it is, for the tests
+LFSCSI_TEST_IMAGE=gitlfs-csi:e2e make e2e
+LFSCSI_TEST_IMAGE=gitlfs-csi:e2e KUBERNETES_VERSION=v1.37.0 make e2e-external
+```
+
+`make e2e-servers` runs the Gitea server of the tests in the cluster, at the address of a node and
+port 30080, so that pods and the machine that runs the tests reach it at the same URL. It writes
+the variables of the table above to `bin/e2e-servers.env`. `make e2e` and `make e2e-external`
+install the chart with the image `LFSCSI_TEST_IMAGE`, which the nodes have to hold already, run,
+and uninstall it. `KUBERNETES_VERSION` is the cluster's release, whose e2e suite is run.
+
+The storage suite sees the driver through `test/external-e2e/testdriver.yaml`: an inline volume
+marked read-only, so the suite runs the tests that only read a volume and skips those that write.
+The claims the suite makes carry none of the driver's annotations; `test/e2e` tests claims.
 
 ## Generated files
 

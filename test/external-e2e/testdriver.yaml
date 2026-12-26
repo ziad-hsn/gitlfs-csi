@@ -1,0 +1,14 @@
+# The driver as the storage tests of the Kubernetes e2e suite see it, for external drivers:
+# https://github.com/kubernetes/kubernetes/tree/master/test/e2e/storage/external
+# run.sh writes in the URL of the test server's public repository and a commit of it.
+#
+# A volume of the driver cannot be written: the inline volume is marked ReadOnly, so the suite
+# runs the tests that only read it and skips those that write. There is no StorageClass: the
+# claims the suite makes carry none of the annotations the driver needs.
+DriverInfo:
+  Name: gitlfs-csi
+InlineVolumes:
+  - Attributes:
+      repository: "@REPOSITORY@"
+      commit: "@COMMIT@"
+    ReadOnly: true
