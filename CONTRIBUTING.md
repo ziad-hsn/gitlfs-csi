@@ -2,7 +2,8 @@
 
 ## Build and test
 
-You need Go (the version in `go.mod`), `golangci-lint`, Helm 4, Docker, `git` and `git-lfs`.
+You need Go, `golangci-lint`, Helm 4, Docker, `git` and `git-lfs`. The `toolchain` line of
+`go.mod` names the Go that CI uses; the `go` command fetches it unless `GOTOOLCHAIN` says otherwise.
 
 ```sh
 make build
