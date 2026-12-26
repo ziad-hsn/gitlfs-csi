@@ -20,6 +20,7 @@ import (
 	"k8s.io/client-go/tools/events"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
+	"github.com/ziad-hsn/gitlfs-csi/internal/failure"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/volumes"
 )
@@ -142,8 +143,8 @@ func (n *Node) NodePublishVolume(ctx context.Context, req *csipb.NodePublishVolu
 	if err == nil {
 		return &csipb.NodePublishVolumeResponse{}, nil
 	}
-	code, message := describe(err)
-	log := n.log.With("volume", volumeID, "repository", attrs.Repository, "shows", attrs.what(),
+	code, message := failure.Describe(err)
+	log := n.log.With("volume", volumeID, "repository", attrs.Repository, "shows", attrs.What(),
 		"namespace", attrs.PodNamespace, "pod", attrs.PodName)
 	if code == codes.Aborted {
 		log.Info("a volume waits for its clone")
@@ -178,7 +179,7 @@ func (n *Node) publish(ctx context.Context, volumeID, target string, attrs volum
 		err = mountAt(path, target)
 	}
 	if err != nil {
-		if code, _ := describe(err); !volumeStays(code) {
+		if code, _ := failure.Describe(err); !volumeStays(code) {
 			// The kubelet will not call NodeUnpublishVolume for this volume.
 			n.forget(volumeID, target)
 		}
@@ -198,7 +199,7 @@ func (n *Node) waitForTree(ctx context.Context, volumeID, target string, attrs v
 	}
 	code, message := codes.OK, ""
 	if err != nil {
-		code, message = describe(err)
+		code, message = failure.Describe(err)
 	}
 	if volumeStays(code) {
 		// The clone goes on, or can be tried again, and the kubelet calls again.
@@ -206,9 +207,9 @@ func (n *Node) waitForTree(ctx context.Context, volumeID, target string, attrs v
 	}
 	if since, waited := n.stopWaiting(at); waited {
 		if err != nil {
-			n.event(attrs, corev1.EventTypeWarning, "CloneFailed", "Cloning %s of %s failed: %s", attrs.what(), attrs.Repository, message)
+			n.event(attrs, corev1.EventTypeWarning, "CloneFailed", "Cloning %s of %s failed: %s", attrs.What(), attrs.Repository, message)
 		} else {
-			n.event(attrs, corev1.EventTypeNormal, "Cloned", "Cloned %s of %s in %s", attrs.what(), attrs.Repository, time.Since(since).Round(time.Second))
+			n.event(attrs, corev1.EventTypeNormal, "Cloned", "Cloned %s of %s in %s", attrs.What(), attrs.Repository, time.Since(since).Round(time.Second))
 		}
 	}
 	return path, err
@@ -222,7 +223,7 @@ func (n *Node) clone(ctx context.Context, volumeID, at string, attrs volumeAttri
 		return "", err
 	}
 	if n.startWaiting(at) {
-		n.event(attrs, corev1.EventTypeNormal, "Cloning", "Cloning %s of %s", attrs.what(), attrs.Repository)
+		n.event(attrs, corev1.EventTypeNormal, "Cloning", "Cloning %s of %s", attrs.What(), attrs.Repository)
 		if len(found.Missing) > 0 {
 			n.event(attrs, corev1.EventTypeWarning, "SecretNotFound", "ServiceAccount %s links to Secrets that do not exist: %s", attrs.ServiceAccount, strings.Join(found.Missing, ", "))
 		}

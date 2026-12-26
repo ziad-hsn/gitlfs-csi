@@ -14,6 +14,7 @@ import (
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
 	"github.com/ziad-hsn/gitlfs-csi/internal/kubetest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/settings"
 )
 
 const (
@@ -119,7 +120,7 @@ func TestParseVolumeAttributes(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := volumeAttributes{
-				Repository: ctx["repository"], Commit: ctx["commit"], Branch: ctx["branch"], Tag: ctx["tag"], LFSURL: ctx["lfs-url"],
+				Settings:     settings.Settings{Repository: ctx["repository"], Commit: ctx["commit"], Branch: ctx["branch"], Tag: ctx["tag"], LFSURL: ctx["lfs-url"]},
 				PodNamespace: "team", PodName: ctx["csi.storage.k8s.io/pod.name"], PodUID: ctx["csi.storage.k8s.io/pod.uid"], ServiceAccount: "builder",
 			}
 			if ctx["no-progress-timeout"] != "" {
@@ -135,19 +136,6 @@ func TestParseVolumeAttributes(t *testing.T) {
 func TestParseVolumeAttributesNilContext(t *testing.T) {
 	if _, err := parseVolumeAttributes(nil); err == nil {
 		t.Fatal("a call without a volume context was accepted")
-	}
-}
-
-func TestWhatNamesWhatAVolumeShows(t *testing.T) {
-	for want, a := range map[string]volumeAttributes{
-		"commit " + goodCommit: {Commit: goodCommit},
-		"branch main":          {Branch: "main"},
-		"tag v1.0.0":           {Tag: "v1.0.0"},
-		"commit " + goodCommit + " of branch main": {Commit: goodCommit, Branch: "main"},
-	} {
-		if got := a.what(); got != want {
-			t.Errorf("got %q, want %q", got, want)
-		}
 	}
 }
 

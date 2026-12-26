@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,15 +25,13 @@ import (
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/scheme"
-	typedeventsv1 "k8s.io/client-go/kubernetes/typed/events/v1"
-	"k8s.io/client-go/tools/events"
 
 	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
 	"github.com/ziad-hsn/gitlfs-csi/internal/git/gittest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/kubetest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/settings"
 	"github.com/ziad-hsn/gitlfs-csi/internal/volumes"
 )
 
@@ -44,9 +41,6 @@ func TestMain(m *testing.M) {
 	gittest.Askpass()
 	mounttest.Enter()
 	code := m.Run()
-	if stopEvents != nil {
-		stopEvents()
-	}
 	if err := kubetest.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "stopping the API server:", err)
 		code = 1
@@ -174,77 +168,17 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-var (
-	eventsOnce   sync.Once
-	recorder     events.EventRecorder
-	eventsClient typedeventsv1.EventsV1Interface
-	stopEvents   func()
-	errEvents    error
-)
-
-// testEvents returns a recorder that writes events to the API server of the tests, as the
-// driver's recorder writes them to the cluster's.
-func testEvents(t *testing.T) events.EventRecorder {
-	t.Helper()
-	client := kubetest.Client(t)
-	eventsOnce.Do(func() {
-		eventsClient = client.EventsV1()
-		broadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: eventsClient})
-		ctx, cancel := context.WithCancel(context.Background())
-		if err := broadcaster.StartRecordingToSinkWithContext(ctx); err != nil {
-			cancel()
-			errEvents = err
-			return
-		}
-		stopEvents = func() {
-			cancel()
-			broadcaster.Shutdown()
-		}
-		recorder = broadcaster.NewRecorder(scheme.Scheme, "gitlfs-csi")
-	})
-	if errEvents != nil {
-		t.Fatal(errEvents)
-	}
-	return recorder
-}
-
 // podEvents returns the events on a pod, oldest first.
 func podEvents(t *testing.T, namespace, pod string) []eventsv1.Event {
 	t.Helper()
-	testEvents(t)
-	list, err := eventsClient.Events(namespace).List(testCtx(t), metav1.ListOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found []eventsv1.Event
-	for _, e := range list.Items {
-		if e.Regarding.Kind == "Pod" && e.Regarding.Name == pod {
-			found = append(found, e)
-		}
-	}
-	slices.SortFunc(found, func(a, b eventsv1.Event) int { return a.EventTime.Compare(b.EventTime.Time) })
-	return found
+	return kubetest.Events(t, namespace, "Pod", pod)
 }
 
 // waitForEvents waits until a pod has events with exactly the given reasons, in that order,
-// and returns them. Events reach the API server some time after they are recorded.
+// and returns them.
 func waitForEvents(t *testing.T, namespace, pod string, reasons ...string) []eventsv1.Event {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		found := podEvents(t, namespace, pod)
-		var got []string
-		for _, e := range found {
-			got = append(got, e.Reason)
-		}
-		if slices.Equal(got, reasons) {
-			return found
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("events on pod %s/%s: %v, want %v", namespace, pod, got, reasons)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	return kubetest.WaitForEvents(t, namespace, "Pod", pod, reasons...)
 }
 
 // pods numbers the pods of the tests.
@@ -290,7 +224,7 @@ func startNodeLogging(t *testing.T, s *testStore, wait time.Duration, w io.Write
 		Credentials: credentials.NewReader(kubetest.Client(t), log),
 		PublishWait: wait,
 		Log:         log,
-		Events:      testEvents(t),
+		Events:      kubetest.Recorder(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +252,7 @@ func targetPath(t *testing.T) string {
 func smallVolume(t testing.TB) map[string]string {
 	t.Helper()
 	repo := gittest.Repositories(t)[0]
-	return map[string]string{attrRepository: repo.URL, attrCommit: repo.NonTip[0]}
+	return map[string]string{settings.Repository: repo.URL, settings.Commit: repo.NonTip[0]}
 }
 
 // publishRequest is the request the kubelet sends for an inline volume with the given

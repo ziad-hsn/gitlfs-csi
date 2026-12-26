@@ -15,6 +15,7 @@ import (
 	"github.com/ziad-hsn/gitlfs-csi/internal/git/gittest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/settings"
 )
 
 func unpublishRequest(volumeID, target string) *csipb.NodeUnpublishVolumeRequest {
@@ -149,7 +150,7 @@ func TestNodeUnpublishVolumeStopsTheClone(t *testing.T) {
 	ns := testNamespace(t)
 	target := targetPath(t)
 	// A server that takes the connection and never answers.
-	attributes := map[string]string{attrRepository: gittest.SilentServer(t), attrCommit: strings.Repeat("ab", 20)}
+	attributes := map[string]string{settings.Repository: gittest.SilentServer(t), settings.Commit: strings.Repeat("ab", 20)}
 	_, err := node.NodePublishVolume(testCtx(t), publishRequest("stopped-1", target, ns, attributes))
 	if status.Code(err) != codes.Aborted {
 		t.Fatalf("want ABORTED while the clone waits for the server, got %v", err)

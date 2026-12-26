@@ -22,6 +22,7 @@ import (
 	"github.com/ziad-hsn/gitlfs-csi/internal/credentials"
 	"github.com/ziad-hsn/gitlfs-csi/internal/git/gittest"
 	"github.com/ziad-hsn/gitlfs-csi/internal/mount/mounttest"
+	"github.com/ziad-hsn/gitlfs-csi/internal/settings"
 )
 
 // readOnlyMount fails the test unless target is one mount that nothing can be written to.
@@ -104,23 +105,23 @@ func TestWhatAVolumeShows(t *testing.T) {
 	for _, repo := range gittest.Repositories(t) {
 		older := repo.NonTip[0]
 		for name, attributes := range map[string]map[string]string{
-			"commit":            {attrCommit: repo.Tip},
-			"branch":            {attrBranch: "main"},
-			"tag":               {attrTag: "light"},
-			"tag with a object": {attrTag: "annotated"},
-			"commit on branch":  {attrCommit: older, attrBranch: "main"},
-			"with its settings": {attrCommit: older, attrNoProgress: "10m", attrLFSURL: repo.URL + "/info/lfs"},
+			"commit":            {settings.Commit: repo.Tip},
+			"branch":            {settings.Branch: "main"},
+			"tag":               {settings.Tag: "light"},
+			"tag with a object": {settings.Tag: "annotated"},
+			"commit on branch":  {settings.Commit: older, settings.Branch: "main"},
+			"with its settings": {settings.Commit: older, settings.NoProgress: "10m", settings.LFSURL: repo.URL + "/info/lfs"},
 		} {
 			t.Run(repo.Name+"/"+name, func(t *testing.T) {
 				target := targetPath(t)
-				attributes[attrRepository] = repo.URL
+				attributes[settings.Repository] = repo.URL
 				volumeID := "shows-" + repo.Name + "-" + name
 				if err := publish(node, publishRequest(volumeID, target, ns, attributes)); err != nil {
 					t.Fatal(err)
 				}
 				// The tip has files in LFS and a list of their checksums; the older commits do not.
 				_, err := os.Stat(filepath.Join(target, "data", "SHA256SUMS"))
-				atTip := attributes[attrCommit] != older && attributes[attrTag] != "annotated"
+				atTip := attributes[settings.Commit] != older && attributes[settings.Tag] != "annotated"
 				if atTip != (err == nil) {
 					t.Fatalf("the volume is at the tip: %v, want %v (%v)", err == nil, atTip, err)
 				}
@@ -249,7 +250,7 @@ func TestNodePublishVolumeWhileCloning(t *testing.T) {
 	for _, e := range found {
 		if e.Type != corev1.EventTypeNormal || e.Action != "Clone" || e.ReportingController != "gitlfs-csi" ||
 			string(e.Regarding.UID) != req.VolumeContext[ctxPodUID] ||
-			!strings.Contains(e.Note, attributes[attrCommit]) || !strings.Contains(e.Note, attributes[attrRepository]) {
+			!strings.Contains(e.Note, attributes[settings.Commit]) || !strings.Contains(e.Note, attributes[settings.Repository]) {
 			t.Fatalf("event %s: %+v", e.Reason, e)
 		}
 	}
@@ -326,35 +327,35 @@ func TestNodePublishVolumeRejects(t *testing.T) {
 		{"claim that can be written to", func(r *request) {
 			persistent(r).VolumeCapability.AccessMode.Mode = csipb.VolumeCapability_AccessMode_MULTI_NODE_MULTI_WRITER
 		}, codes.InvalidArgument, "ReadOnlyMany"},
-		{"no repository", unset(attrRepository), codes.InvalidArgument, attrRepository},
-		{"nothing to show", unset(attrCommit), codes.InvalidArgument, "one of commit, branch and tag"},
-		{"tag and commit", set(attrTag, "light"), codes.InvalidArgument, "a tag cannot be combined"},
-		{"commit id cut short", set(attrCommit, repo.Tip[:12]), codes.InvalidArgument, "full commit id"},
-		{"name of the repository instead of its URL", set(attrRepository, "example"), codes.InvalidArgument, "http:// or https://"},
-		{"repository over another transport", set(attrRepository, "ssh://git.example.test/team/repo.git"), codes.InvalidArgument, "http:// or https://"},
-		{"repository URL with a password", set(attrRepository, "https://someone:planted-value@git.example.test/team/repo.git"), codes.InvalidArgument, "user name or password"},
-		{"LFS URL over another transport", set(attrLFSURL, "ftp://lfs.example.test/store"), codes.InvalidArgument, "LFS URL"},
-		{"time that is no duration", set(attrNoProgress, "soon"), codes.InvalidArgument, attrNoProgress},
-		{"time of zero", set(attrNoProgress, "0s"), codes.InvalidArgument, attrNoProgress},
-		{"time with a fraction of a second", set(attrNoProgress, "1500ms"), codes.InvalidArgument, "whole number of seconds"},
+		{"no repository", unset(settings.Repository), codes.InvalidArgument, settings.Repository},
+		{"nothing to show", unset(settings.Commit), codes.InvalidArgument, "one of commit, branch and tag"},
+		{"tag and commit", set(settings.Tag, "light"), codes.InvalidArgument, "a tag cannot be combined"},
+		{"commit id cut short", set(settings.Commit, repo.Tip[:12]), codes.InvalidArgument, "full commit id"},
+		{"name of the repository instead of its URL", set(settings.Repository, "example"), codes.InvalidArgument, "http:// or https://"},
+		{"repository over another transport", set(settings.Repository, "ssh://git.example.test/team/repo.git"), codes.InvalidArgument, "http:// or https://"},
+		{"repository URL with a password", set(settings.Repository, "https://someone:planted-value@git.example.test/team/repo.git"), codes.InvalidArgument, "user name or password"},
+		{"LFS URL over another transport", set(settings.LFSURL, "ftp://lfs.example.test/store"), codes.InvalidArgument, "LFS URL"},
+		{"time that is no duration", set(settings.NoProgress, "soon"), codes.InvalidArgument, settings.NoProgress},
+		{"time of zero", set(settings.NoProgress, "0s"), codes.InvalidArgument, settings.NoProgress},
+		{"time with a fraction of a second", set(settings.NoProgress, "1500ms"), codes.InvalidArgument, "whole number of seconds"},
 		{"unknown attribute", set("revision", repo.Tip), codes.InvalidArgument, "unknown volume attributes: revision"},
 		{"no pod namespace", unset(ctxPodNS), codes.InvalidArgument, "podInfoOnMount"},
 		{"no ServiceAccount", unset(ctxSAName), codes.InvalidArgument, "podInfoOnMount"},
 		{"ServiceAccount that does not exist", set(ctxSAName, "absent"), codes.FailedPrecondition, ns + "/absent does not exist"},
 		{"Secret that cannot be used", set(ctxSAName, "with-unusable-secret"), codes.FailedPrecondition, ns + "/unusable, annotation " + credentials.AnnotationPrefix + "0"},
-		{"ServiceAccount without a credential for the server", set(ctxSAName, accountPlain), codes.Unauthenticated, "Secrets of the pod's ServiceAccount hold none"},
-		{"commit the repository does not have", set(attrCommit, strings.Repeat("ab", 20)), codes.NotFound, "the repository does not have the commit"},
+		{"ServiceAccount without a credential for the server", set(ctxSAName, accountPlain), codes.Unauthenticated, "Secrets of the ServiceAccount hold none"},
+		{"commit the repository does not have", set(settings.Commit, strings.Repeat("ab", 20)), codes.NotFound, "the repository does not have the commit"},
 		{"branch the repository does not have", func(r *request) {
-			unset(attrCommit)(r)
-			set(attrBranch, "no-such-branch")(r)
+			unset(settings.Commit)(r)
+			set(settings.Branch, "no-such-branch")(r)
 		}, codes.NotFound, "no such branch or tag: refs/heads/no-such-branch"},
 		{"tag the repository does not have", func(r *request) {
-			unset(attrCommit)(r)
-			set(attrTag, "no-such-tag")(r)
+			unset(settings.Commit)(r)
+			set(settings.Tag, "no-such-tag")(r)
 		}, codes.NotFound, "no such branch or tag: refs/tags/no-such-tag"},
 		{"commit that is not on the branch", func(r *request) {
-			set(attrCommit, repo.Tip)(r)
-			set(attrBranch, "moving")(r)
+			set(settings.Commit, repo.Tip)(r)
+			set(settings.Branch, "moving")(r)
 		}, codes.FailedPrecondition, "the commit is not on the branch"},
 	}
 	for _, tt := range tests {
@@ -438,7 +439,7 @@ func TestNodePublishVolumeServerErrors(t *testing.T) {
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			volumeID, target := fmt.Sprintf("server-error-%d", i), targetPath(t)
-			req := publishRequest(volumeID, target, ns, map[string]string{attrRepository: tt.url, attrCommit: strings.Repeat("cd", 20)})
+			req := publishRequest(volumeID, target, ns, map[string]string{settings.Repository: tt.url, settings.Commit: strings.Repeat("cd", 20)})
 			req.VolumeContext[ctxSAName] = tt.account
 			before := len(logged.String())
 			_, err := node.NodePublishVolume(testCtx(t), req)
@@ -492,7 +493,7 @@ func TestNodePublishVolumeEvents(t *testing.T) {
 	}
 
 	attributes := smallVolume(t)
-	attributes[attrCommit] = strings.Repeat("ef", 20)
+	attributes[settings.Commit] = strings.Repeat("ef", 20)
 	failing := forPod(publishRequest("events-failing", targetPath(t), ns, attributes), "failing-pod")
 	_, err := node.NodePublishVolume(testCtx(t), failing)
 	if status.Code(err) != codes.NotFound {
