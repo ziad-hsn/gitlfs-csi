@@ -44,7 +44,8 @@ api() {
 api -d '{"name": "example", "private": true, "default_branch": "main", "object_format_name": "sha1"}' "$url/api/v1/user/repos"
 api -d '{"name": "example-sha256", "private": true, "default_branch": "main", "object_format_name": "sha256"}' "$url/api/v1/user/repos"
 # A repository that was renamed: the server answers requests for its old name with a redirect.
-api -d '{"name": "renamed-from", "private": true}' "$url/api/v1/user/repos"
+# It gets the commits of the SHA-1 repository.
+api -d '{"name": "renamed-from", "private": true, "default_branch": "main", "object_format_name": "sha1"}' "$url/api/v1/user/repos"
 api -X PATCH -d '{"name": "renamed-to"}' "$url/api/v1/repos/$user/renamed-from"
 
 work=$(mktemp -d)
@@ -106,6 +107,9 @@ seed() {
   git tag light "$tip"
   git tag -a -m "The first commit" annotated "$first"
   git push -q "http://$user:$password@127.0.0.1:$port/$user/$name.git" main moving light annotated
+  if [ "$name" = example ]; then
+    git push -q "http://$user:$password@127.0.0.1:$port/$user/renamed-to.git" main
+  fi
 }
 
 seed example sha1
@@ -128,7 +132,5 @@ export LFSCSI_TEST_MOVING_BRANCH=moving
 export LFSCSI_TEST_TAG=light
 export LFSCSI_TEST_ANNOTATED_TAG=annotated
 export LFSCSI_TEST_LFS_URL=$url/$user/example.git/info/lfs
-export LFSCSI_TEST_LFS_USERNAME=$user
-export LFSCSI_TEST_LFS_PASSWORD=$password
 VARIABLES
 echo "test servers are up at $url; variables written to $env_file"

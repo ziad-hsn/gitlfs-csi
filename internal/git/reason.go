@@ -2,6 +2,7 @@ package git
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -23,27 +24,68 @@ const (
 	ReasonUnreachable
 	// ReasonLFS: git-lfs could not fetch a file stored in LFS.
 	ReasonLFS
+	// ReasonForbidden: the server answered HTTP 403: it refuses the request, with the credential
+	// it got or without one.
+	ReasonForbidden
+	// ReasonServer: the server answered with a status that says it cannot serve the request now:
+	// HTTP 429, or one from 500 on. HTTPStatus has the status.
+	ReasonServer
+	// ReasonCertificate: the TLS certificate of the server was not accepted.
+	ReasonCertificate
 )
 
-var noRepository = regexp.MustCompile(`fatal: repository '[^']*' not found`)
+var (
+	noRepository = regexp.MustCompile(`fatal: repository '[^']*' not found`)
+	httpStatus   = regexp.MustCompile(`The requested URL returned error: ([0-9]{3})\b`)
+)
+
+// own returns what git and git-lfs said themselves: their output without the lines that git
+// passes on from the server, which begin with "remote:".
+func (e *Error) own() string {
+	var b strings.Builder
+	for line := range strings.Lines(e.Stderr) {
+		if !strings.HasPrefix(line, "remote:") {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+// HTTPStatus returns the HTTP status that git says the server answered with, or 0 when git
+// names none.
+func (e *Error) HTTPStatus() int {
+	m := httpStatus.FindStringSubmatch(e.own())
+	if m == nil {
+		return 0
+	}
+	status, _ := strconv.Atoi(m[1])
+	return status
+}
 
 // Reason sorts the failure by git's message.
 func (e *Error) Reason() Reason {
+	said := e.own()
 	has := func(texts ...string) bool {
 		for _, t := range texts {
-			if strings.Contains(e.Stderr, t) {
+			if strings.Contains(said, t) {
 				return true
 			}
 		}
 		return false
 	}
-	switch {
+	switch status := e.HTTPStatus(); {
 	case has("Authentication failed for ", "could not read Username for ", "could not read Password for "):
 		return ReasonCredential
-	case noRepository.MatchString(e.Stderr):
+	case noRepository.MatchString(said), has("not valid: is this a git repository?"):
 		return ReasonNoRepository
 	case has("not our ref "):
 		return ReasonNoCommit
+	case status == 403:
+		return ReasonForbidden
+	case status == 429 || status >= 500:
+		return ReasonServer
+	case has("SSL certificate verification failed", "certificate subject name"):
+		return ReasonCertificate
 	case has("Could not resolve host: ", "Failed to connect to ", "Operation too slow. "):
 		return ReasonUnreachable
 	case has("external filter 'git-lfs filter-process' failed", "Smudge error: "):

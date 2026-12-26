@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -653,6 +656,18 @@ func TestReasons(t *testing.T) {
 		{"a host name that does not resolve", func(q *Request) { q.URL = "http://no-such-host.invalid/repo.git" }, ReasonUnreachable},
 		{"a server that goes silent", func(q *Request) { q.URL, q.NoProgress = silentServer(t), 3*time.Second }, ReasonUnreachable},
 		{"an LFS endpoint that does not exist", func(q *Request) { q.LFSURL = server + "/tester/absent.git/info/lfs" }, ReasonLFS},
+		{"a server that answers 403", func(q *Request) { q.URL, q.Credentials = answering(t, http.StatusForbidden)+"/team/repo.git", nil }, ReasonForbidden},
+		{"a server that answers 429", func(q *Request) {
+			q.URL, q.Credentials = answering(t, http.StatusTooManyRequests)+"/team/repo.git", nil
+		}, ReasonServer},
+		{"a server that answers 500", func(q *Request) {
+			q.URL, q.Credentials = answering(t, http.StatusInternalServerError)+"/team/repo.git", nil
+		}, ReasonServer},
+		{"a server that answers 503", func(q *Request) {
+			q.URL, q.Credentials = answering(t, http.StatusServiceUnavailable)+"/team/repo.git", nil
+		}, ReasonServer},
+		{"a page that is no repository", func(q *Request) { q.URL, q.Credentials = answering(t, http.StatusOK)+"/team/repo.git", nil }, ReasonNoRepository},
+		{"a certificate that nobody the node trusts has signed", func(q *Request) { q.URL, q.Credentials = untrustedTLS(t)+"/team/repo.git", nil }, ReasonCertificate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := request(t, repo.url)
@@ -748,4 +763,161 @@ func TestCloneTakesTheCredentialClosestToTheRepository(t *testing.T) {
 		}
 		absent(t, req)
 	})
+}
+
+// Resolve gives the commit that Clone would check out, and leaves nothing behind.
+func TestResolve(t *testing.T) {
+	r := testRunner(t, 0)
+	main, moving := mustEnv(t, "LFSCSI_TEST_BRANCH"), mustEnv(t, "LFSCSI_TEST_MOVING_BRANCH")
+	for _, repo := range repositories(t) {
+		older := repo.nonTip[0]
+		for _, tc := range []struct {
+			name string
+			edit func(*Request)
+			want string
+		}{
+			{"a branch", func(q *Request) { q.Branch = main }, repo.tip},
+			{"a tag", func(q *Request) { q.Tag = mustEnv(t, "LFSCSI_TEST_TAG") }, lsRemote(t, repo.url, "refs/tags/"+mustEnv(t, "LFSCSI_TEST_TAG"))},
+			{"a tag with a tag object", func(q *Request) { q.Tag = mustEnv(t, "LFSCSI_TEST_ANNOTATED_TAG") }, lsRemote(t, repo.url, "refs/tags/"+mustEnv(t, "LFSCSI_TEST_ANNOTATED_TAG"))},
+			{"a commit on its branch", func(q *Request) { q.Commit, q.Branch = older, main }, older},
+			{"a commit alone", func(q *Request) { q.Commit = older }, older},
+		} {
+			t.Run(repo.name+"/"+tc.name, func(t *testing.T) {
+				req := request(t, repo.url)
+				tc.edit(&req)
+				got, err := r.Resolve(testCtx(t), req)
+				if err != nil || got != tc.want {
+					t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+				}
+				absent(t, req)
+			})
+		}
+		t.Run(repo.name+"/a commit that is not on the branch", func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Commit, req.Branch = repo.tip, moving
+			if _, err := r.Resolve(testCtx(t), req); !errors.Is(err, ErrNotOnBranch) {
+				t.Fatalf("want ErrNotOnBranch, got %v", err)
+			}
+			absent(t, req)
+		})
+		t.Run(repo.name+"/a branch the repository does not have", func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Branch = "no-such-branch"
+			if _, err := r.Resolve(testCtx(t), req); !errors.Is(err, ErrNoRef) {
+				t.Fatalf("want ErrNoRef, got %v", err)
+			}
+			absent(t, req)
+		})
+	}
+	// A commit that is named alone is not looked up: no server is asked.
+	req := request(t, "http://no-such-host.invalid/team/repo.git")
+	req.Commit, req.Credentials = strings.Repeat("ab", 20), nil
+	if got, err := r.Resolve(testCtx(t), req); err != nil || got != req.Commit {
+		t.Fatalf("a commit alone: %q, %v", got, err)
+	}
+	// A request that names nothing is refused as by Clone, and a branch needs the credential.
+	bad := request(t, repositories(t)[0].url)
+	if _, err := r.Resolve(testCtx(t), bad); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("want ErrInvalid, got %v", err)
+	}
+	bad.Branch, bad.Credentials = main, nil
+	if _, err := r.Resolve(testCtx(t), bad); err == nil {
+		t.Fatal("a branch of a private repository was looked up without a credential")
+	} else if ge, ok := errors.AsType[*Error](err); !ok || ge.Reason() != ReasonCredential {
+		t.Fatalf("want a lookup refused for its credential, got %v", err)
+	}
+}
+
+// The files of a clone have the checksums that the repository itself lists: the files in LFS
+// are the ones their pointers name, whatever a plain clone would have made of them.
+func TestCloneMatchesTheChecksumsInTheRepository(t *testing.T) {
+	r := testRunner(t, 0)
+	manifest := mustEnv(t, "LFSCSI_TEST_MANIFEST")
+	for _, repo := range repositories(t) {
+		t.Run(repo.name, func(t *testing.T) {
+			req := request(t, repo.url)
+			req.Commit = repo.tip
+			if _, err := r.Clone(testCtx(t), req); err != nil {
+				t.Fatal(err)
+			}
+			list, err := os.ReadFile(filepath.Join(req.Tree, manifest))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, checked, inLFS := filepath.Dir(filepath.Join(req.Tree, manifest)), 0, 0
+			for line := range strings.Lines(string(list)) {
+				want, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
+				if !ok {
+					t.Fatalf("line %q of the list is not a checksum and a name", line)
+				}
+				content, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := sha256.Sum256(content); hex.EncodeToString(got[:]) != want {
+					t.Errorf("%s has the checksum %x, the repository lists %s", name, got, want)
+				}
+				checked++
+				if strings.HasSuffix(name, ".bin") {
+					inLFS++
+				}
+			}
+			if checked < 4 || inLFS < 2 {
+				t.Fatalf("the list names %d files, %d of them in LFS", checked, inLFS)
+			}
+		})
+	}
+}
+
+// A repository that was renamed is cloned through its old URL, which the server answers with a
+// redirect.
+// Git follows the server's redirect from a repository's old URL. Git LFS goes on asking the old
+// URL, and the test server answers there with 404, as it does for a plain git clone: so the
+// commit cloned here is the one without LFS files.
+func TestCloneFollowsARedirect(t *testing.T) {
+	r := testRunner(t, 0)
+	repo := repositories(t)[0]
+	req := request(t, mustEnv(t, "LFSCSI_TEST_GIT_REDIRECT_URL"))
+	req.Commit = repo.nonTip[0]
+	if _, err := r.Clone(testCtx(t), req); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := listing(t, req.Tree), listing(t, plainClone(t, repo.url, req.Commit)); !slices.Equal(got, want) {
+		t.Fatal("the tree differs from a plain clone of the repository under its present name")
+	}
+}
+
+// answering returns the URL of an HTTP server that answers every request with one status and a
+// text of its own, which git passes on.
+func answering(t *testing.T, status int) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprintln(w, "Authentication failed for 'the words of the server'")
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// untrustedTLS returns the URL of an HTTPS server whose certificate is signed by an authority
+// that only the server knows.
+func untrustedTLS(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestHTTPStatus(t *testing.T) {
+	for stderr, want := range map[string]int{
+		"fatal: unable to access 'https://git.example.test/x.git/': The requested URL returned error: 503\n":               503,
+		"remote: The requested URL returned error: 403\nfatal: repository 'https://git.example.test/x.git/' not found\n":   0,
+		"remote: busy\nfatal: unable to access 'https://git.example.test/x.git/': The requested URL returned error: 429\n": 429,
+		"fatal: unable to access 'https://git.example.test/x.git/': Could not resolve host: git.example.test\n":            0,
+		"": 0,
+	} {
+		if got := (&Error{Stderr: stderr}).HTTPStatus(); got != want {
+			t.Errorf("%q: status %d, want %d", stderr, got, want)
+		}
+	}
 }

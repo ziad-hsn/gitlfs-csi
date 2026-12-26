@@ -104,40 +104,76 @@ func (req Request) Validate() error {
 	return nil
 }
 
-// Clone writes the files of one commit to req.Tree and returns the commit's id. After an error
-// neither req.Tree nor req.Scratch is left.
-func (r *Runner) Clone(ctx context.Context, req Request) (commit string, err error) {
-	if err := req.Validate(); err != nil {
-		return "", err
-	}
+// begin prepares what the commands of one request share: git's environment, with the request's
+// credentials behind the askpass program, and the scratch directory. The function it returns
+// takes both away again.
+func (r *Runner) begin(req Request) (env []string, end func(), err error) {
 	noProgress := req.NoProgress
 	if noProgress == 0 {
 		noProgress = r.noProgress
 	}
+	forget := func() {}
 	var extra []string
 	if len(req.Credentials) > 0 {
 		id, err := r.askpass.Add(req.Credentials)
 		if err != nil {
-			return "", fmt.Errorf("%w: %w", ErrInvalid, err)
+			return nil, nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
-		defer r.askpass.Remove(id)
+		forget = func() { r.askpass.Remove(id) }
 		extra = r.askpass.Environ(id, r.program)
 	}
-	env := r.environ(noProgress, req.LFSURL, extra)
-
 	if err := r.mkdir(req.Scratch, 0o700); err != nil {
+		forget()
+		return nil, nil, err
+	}
+	return r.environ(noProgress, req.LFSURL, extra), func() {
+		os.RemoveAll(req.Scratch)
+		forget()
+	}, nil
+}
+
+// commit returns the commit a request stands for: the one it names, after the check that the
+// branch contains it when a branch is named too, or the one its branch or tag points at now.
+func (r *Runner) commit(ctx context.Context, env []string, req Request) (string, error) {
+	switch {
+	case req.Tag != "":
+		return r.resolve(ctx, req.Scratch, env, req.URL, "refs/tags/"+req.Tag)
+	case req.Commit == "":
+		return r.resolve(ctx, req.Scratch, env, req.URL, "refs/heads/"+req.Branch)
+	case req.Branch != "":
+		return req.Commit, r.onBranch(ctx, req.Scratch, env, req.URL, req.Commit, req.Branch)
+	}
+	return req.Commit, nil
+}
+
+// Resolve returns the commit a request stands for, without fetching any of its files: the
+// commit the request names, after the check that the branch contains it when a branch is named
+// too, or the commit its branch or tag points at now. A commit that is named alone is returned
+// as it is, and the server is not asked. req.Tree is not used; req.Scratch is, as in Clone.
+func (r *Runner) Resolve(ctx context.Context, req Request) (string, error) {
+	if err := req.Validate(); err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(req.Scratch)
-
-	switch commit = req.Commit; {
-	case req.Tag != "":
-		commit, err = r.resolve(ctx, req.Scratch, env, req.URL, "refs/tags/"+req.Tag)
-	case req.Commit == "":
-		commit, err = r.resolve(ctx, req.Scratch, env, req.URL, "refs/heads/"+req.Branch)
-	case req.Branch != "":
-		err = r.onBranch(ctx, req.Scratch, env, req.URL, commit, req.Branch)
+	env, end, err := r.begin(req)
+	if err != nil {
+		return "", err
 	}
+	defer end()
+	return r.commit(ctx, env, req)
+}
+
+// Clone writes the files of one commit to req.Tree and returns the commit's id. After an error
+// neither req.Tree nor req.Scratch is left.
+func (r *Runner) Clone(ctx context.Context, req Request) (string, error) {
+	if err := req.Validate(); err != nil {
+		return "", err
+	}
+	env, end, err := r.begin(req)
+	if err != nil {
+		return "", err
+	}
+	defer end()
+	commit, err := r.commit(ctx, env, req)
 	if err != nil {
 		return "", err
 	}
