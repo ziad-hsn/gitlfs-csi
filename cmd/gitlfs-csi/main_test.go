@@ -76,6 +76,12 @@ func TestParseFlags(t *testing.T) {
 		t.Fatalf("-git-user: %+v, %v", user, err)
 	}
 
+	// With -provisioner the flags of a node are left out and the lease's namespace is given.
+	o, err = parseFlags([]string{"-provisioner", "-leader-election-namespace=gitlfs-csi", "-metrics-address=:9090"}, io.Discard)
+	if err != nil || !o.provisioner || o.leaseNamespace != "gitlfs-csi" || o.metricsAddress != ":9090" || o.driverName != "gitlfs-csi" {
+		t.Fatalf("-provisioner: %+v, %v", o, err)
+	}
+
 	// -version needs nothing else.
 	if o, err := parseFlags([]string{"-version"}, io.Discard); err != nil || !o.showVersion {
 		t.Fatalf("%+v, %v", o, err)
@@ -122,6 +128,11 @@ func TestParseFlags(t *testing.T) {
 		{"publish wait as long as the kubelet's", append(replace("store", "/s"), "-publish-wait=2m"), "-publish-wait"},
 		{"publish wait not a duration", append(replace("store", "/s"), "-publish-wait=soon"), "-publish-wait"},
 		{"metrics address without a port", append(replace("store", "/s"), "-metrics-address=localhost"), "-metrics-address"},
+		{"lease namespace on a node", append(replace("store", "/s"), "-leader-election-namespace=gitlfs-csi"), "-leader-election-namespace"},
+		{"provisioner without a lease namespace", []string{"-provisioner"}, "-leader-election-namespace"},
+		{"provisioner with a lease namespace that is no name", []string{"-provisioner", "-leader-election-namespace=Git_LFS"}, "-leader-election-namespace"},
+		{"provisioner with the flags of a node", append(replace("store", "/s"), "-provisioner", "-leader-election-namespace=gitlfs-csi"), "-provisioner"},
+		{"provisioner with a git user by name", []string{"-provisioner", "-leader-election-namespace=gitlfs-csi", "-git-user=git:git"}, "-git-user"},
 		{"unknown flag", append(replace("store", "/s"), "-socket=/csi/csi.sock"), "-socket"},
 		{"stray argument", append(replace("store", "/s"), "start"), `"start"`},
 	} {

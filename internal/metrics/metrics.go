@@ -72,6 +72,16 @@ func New(version string, log *slog.Logger) (*Metrics, error) {
 	return m, nil
 }
 
+// Register adds collectors of another part of the driver to what is served.
+func (m *Metrics) Register(collectors ...prometheus.Collector) error {
+	for _, c := range collectors {
+		if err := m.registry.Register(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CloneDone records how long the clone of a volume took and whether it failed.
 func (m *Metrics) CloneDone(took time.Duration, err error) {
 	result := resultSuccess

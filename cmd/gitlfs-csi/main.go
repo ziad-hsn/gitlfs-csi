@@ -1,5 +1,6 @@
 // Command gitlfs-csi is a CSI driver that mounts the files of a Git repository, those stored in
-// Git LFS included, into pods as a read-only volume.
+// Git LFS included, into pods as a read-only volume. On every node it serves the kubelet; with
+// -provisioner it makes the volumes for claims instead.
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
@@ -42,6 +44,8 @@ type options struct {
 	gitUser        string
 	kubeconfig     string
 	publishWait    time.Duration
+	provisioner    bool
+	leaseNamespace string
 	metricsAddress string
 	showVersion    bool
 }
@@ -59,6 +63,8 @@ func parseFlags(args []string, usage io.Writer) (options, error) {
 	flags.StringVar(&o.kubeconfig, "kubeconfig", "", "kubeconfig file to reach the API server with; without it the driver uses its service account")
 	flags.DurationVar(&o.publishWait, "publish-wait", 90*time.Second, "how long NodePublishVolume waits for a clone before the kubelet has to call again; less than the kubelet's two minutes")
 	flags.StringVar(&o.metricsAddress, "metrics-address", "", "address to serve Prometheus metrics on, as host:port; no metrics are served without it")
+	flags.BoolVar(&o.provisioner, "provisioner", false, "make the volumes for the claims whose StorageClass names the driver, instead of serving a node; -endpoint, -node-id and -store are then not given")
+	flags.StringVar(&o.leaseNamespace, "leader-election-namespace", "", "with -provisioner: namespace of the lease through which the provisioners of the driver agree on which of them works (required)")
 	flags.BoolVar(&o.showVersion, "version", false, "print the version and exit")
 	if err := flags.Parse(args); err != nil {
 		return o, err
@@ -73,23 +79,37 @@ func parseFlags(args []string, usage io.Writer) (options, error) {
 }
 
 func (o options) validate() error {
-	switch path, isUnix := strings.CutPrefix(o.endpoint, "unix://"); {
-	case o.endpoint == "":
-		return errors.New("-endpoint is required")
-	case !isUnix || !filepath.IsAbs(path):
-		return fmt.Errorf("-endpoint %q: want unix:// followed by an absolute path", o.endpoint)
-	}
-	switch {
-	case o.nodeID == "":
-		return errors.New("-node-id is required")
-	case o.driverName == "":
+	if o.driverName == "" {
 		return errors.New("-driver-name must not be empty")
-	case o.storePath == "":
-		return errors.New("-store is required")
-	case !filepath.IsAbs(o.storePath):
-		return fmt.Errorf("-store %q: want an absolute path", o.storePath)
-	case o.publishWait <= 0 || o.publishWait >= kubeletTimeout:
-		return fmt.Errorf("-publish-wait %s: want more than 0 and less than the kubelet's %s", o.publishWait, kubeletTimeout)
+	}
+	if o.provisioner {
+		switch {
+		case o.endpoint != "" || o.nodeID != "" || o.storePath != "":
+			return errors.New("-provisioner: -endpoint, -node-id and -store are for a node")
+		case o.leaseNamespace == "":
+			return errors.New("-leader-election-namespace is required with -provisioner")
+		case len(validation.IsDNS1123Label(o.leaseNamespace)) > 0:
+			return fmt.Errorf("-leader-election-namespace %q: not a valid namespace name", o.leaseNamespace)
+		}
+	} else {
+		switch path, isUnix := strings.CutPrefix(o.endpoint, "unix://"); {
+		case o.endpoint == "":
+			return errors.New("-endpoint is required")
+		case !isUnix || !filepath.IsAbs(path):
+			return fmt.Errorf("-endpoint %q: want unix:// followed by an absolute path", o.endpoint)
+		}
+		switch {
+		case o.nodeID == "":
+			return errors.New("-node-id is required")
+		case o.storePath == "":
+			return errors.New("-store is required")
+		case !filepath.IsAbs(o.storePath):
+			return fmt.Errorf("-store %q: want an absolute path", o.storePath)
+		case o.publishWait <= 0 || o.publishWait >= kubeletTimeout:
+			return fmt.Errorf("-publish-wait %s: want more than 0 and less than the kubelet's %s", o.publishWait, kubeletTimeout)
+		case o.leaseNamespace != "":
+			return errors.New("-leader-election-namespace is for -provisioner")
+		}
 	}
 	if _, err := o.user(); err != nil {
 		return err
@@ -158,7 +178,11 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if err := run(ctx, o, config, log); err != nil {
+	serve := run
+	if o.provisioner {
+		serve = runProvisioner
+	}
+	if err := serve(ctx, o, config, log); err != nil {
 		log.Error("the driver stopped", "error", err)
 		os.Exit(1)
 	}
